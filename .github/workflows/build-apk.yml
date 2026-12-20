@@ -65,10 +65,27 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
 
-      - name: Copy Debug APK
+      - name: Copy, align-check & sign Debug APK (v1 + v2 + v3)
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/IranianDiag-debug.apk
+          BT=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n1)
+          if [ -n "$BT" ] && [ -x "$BT/apksigner" ] && [ -x "$BT/zipalign" ]; then
+            "$BT/zipalign" -f -P 16 4 app/build/outputs/apk/debug/app-debug.apk dist/IranianDiag-debug-aligned.apk
+            "$BT/apksigner" sign \
+              --ks debug.keystore \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out dist/IranianDiag-debug.apk \
+              dist/IranianDiag-debug-aligned.apk
+            rm -f dist/IranianDiag-debug-aligned.apk
+            "$BT/apksigner" verify --verbose dist/IranianDiag-debug.apk
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk dist/IranianDiag-debug.apk
+          fi
           ls -lh dist/
 
       - name: Build Signed Release APK (when release secrets are set)
@@ -100,7 +117,7 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
-          NOTES="Automatic APK build from commit ${COMMIT_SHA} (run #${RUN_NUMBER})."
+          NOTES="Automatic APK build from commit ${COMMIT_SHA} (run #${RUN_NUMBER}). Signed with v1+v2+v3 schemes for broad Android compatibility. Download the .apk file directly from Assets below (if updating from a differently signed build, uninstall the old app first)."
           if gh release view latest > /dev/null 2>&1; then
             gh release upload latest dist/*.apk --clobber
             gh release edit latest --title "IranianDiag Latest APK (#${RUN_NUMBER})" --notes "$NOTES"
