@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">دیاگ ایرانی</string>
+    <string name="nav_connect">اتصال</string>
+    <string name="nav_live">پارامترها</string>
+    <string name="nav_charts">نمودارها</string>
+    <string name="nav_faults">خطاها</string>
+    <string name="nav_tools">ابزارها</string>
+    <string name="demo_mode_badge">حالت نمایشی — داده شبیه‌سازی‌شده (بدون اتصال به خودرو)</string>
+    <string name="action_connect">اتصال</string>
+    <string name="action_disconnect">قطع اتصال</string>
+    <string name="action_scan_dtc">اسکن خطاها</string>
+    <string name="action_clear_dtc">پاک کردن خطاها</string>
+    <string name="action_save_snapshot">ذخیره گزارش</string>
+    <string name="action_refresh">بروزرسانی</string>
+    <string name="action_close">بستن</string>
+    <string name="action_confirm">تایید</string>
+    <string name="action_cancel">انصراف</string>
+    <string name="vehicle_cars">خودروها</string>
+    <string name="vehicle_motorcycles">موتورسیکلت‌ها</string>
+</resources>

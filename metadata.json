@@ -1,0 +1,6 @@
+{
+  "name": "دیاگ ایرانی",
+  "description": "محیط عیب‌یابی خودروها و موتورسیکلت‌های ایرانی با اتصال بلوتوث به ELM327، پشتیبانی از ایسیوهای ایرانیزه، نمایش زنده پارامترها، رسم نمودار و خواندن/پاک کردن خطاها",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
