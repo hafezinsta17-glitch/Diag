@@ -147,6 +147,43 @@ class Elm327ParserTest {
         assertFalse(Elm327Parser.isValidKwpClearResponse("82 F1 11 50 81 54"))
         assertFalse(Elm327Parser.isValidKwpClearResponse("85 F1 11 58 01 16 61 E1 38"))
         assertFalse(Elm327Parser.isValidKwpClearResponse("83 F1 11 7F 14 22 25"))
+
+        // Real 90-byte SSAT running frame (Curr: 13.5V, 1332 RPM, 92C coolant, 898 target idle)
+        val ssatCurr90 = Elm327Parser.parseKwp2101PayloadBytes(
+            "84 BD 60 98 78 88 15 00 1F 16 3D F3 01 DC 0D 0E 12 79 00 34 05 82 03 FF 00 A3 00 00 00 96 96 96 96 9F 02 98 02 9F 02 9E 02 DF 02 50 00 01 D8 08 37 13 73 00 C5 F0 DE 00 EA 30 00 00 14 EE 2F 00 00 00 00 9A 09 00 2F 04 1B 03 00 7A E1 03 00 00 00 00 00 00 00 00 01 00 01 81",
+        )
+        assertEquals(90, ssatCurr90.size)
+        val decodedCurr = Elm327Parser.decodeSsat2101Bytes(ssatCurr90)
+        assertNotNull(decodedCurr)
+        assertEquals(1332f, decodedCurr!!.values[TelemetryParam.RPM]!!, 0.1f)
+        assertEquals(898, decodedCurr.targetIdleRpm)
+        assertEquals(true, decodedCurr.engineRunning)
+        assertEquals(92f, decodedCurr.values[TelemetryParam.COOLANT]!!, 0.1f)
+        assertEquals(56f, decodedCurr.values[TelemetryParam.INTAKE_TEMP]!!, 0.1f)
+        assertEquals(0f, decodedCurr.values[TelemetryParam.THROTTLE]!!, 0.1f)
+        assertEquals(31f, decodedCurr.values[TelemetryParam.LOAD]!!, 0.1f)
+        assertEquals(35.25f, decodedCurr.values[TelemetryParam.MAP]!!, 0.1f)
+
+        // Real 90-byte SSAT baseline frame reconstructed from DIFF (2081 RPM, 90C coolant, 6% TPS)
+        val ssatBase90 = ssatCurr90.toMutableList().apply {
+            this[0] = 0x82; this[2] = 0x61; this[7] = 0x06; this[8] = 0x25
+            this[19] = 0x21; this[20] = 0x08; this[21] = 0x84; this[62] = 0x51
+        }
+        val decodedBase = Elm327Parser.decodeSsat2101Bytes(ssatBase90)
+        assertNotNull(decodedBase)
+        assertEquals(2081f, decodedBase!!.values[TelemetryParam.RPM]!!, 0.1f)
+        assertEquals(900, decodedBase.targetIdleRpm)
+        assertEquals(90f, decodedBase.values[TelemetryParam.COOLANT]!!, 0.1f)
+        assertEquals(6f, decodedBase.values[TelemetryParam.THROTTLE]!!, 0.1f)
+        assertEquals(60.75f, decodedBase.values[TelemetryParam.MAP]!!, 0.1f)
+
+        // Real engine-OFF ATH1 frame (0 RPM, 81C coolant, 888 target idle)
+        val decodedOff = Elm327Parser.decodeSsat2101Bytes(ath1Payload)
+        assertNotNull(decodedOff)
+        assertEquals(0f, decodedOff!!.values[TelemetryParam.RPM]!!, 0.1f)
+        assertEquals(888, decodedOff.targetIdleRpm)
+        assertEquals(false, decodedOff.engineRunning)
+        assertEquals(81f, decodedOff.values[TelemetryParam.COOLANT]!!, 0.1f)
     }
 
     @Test

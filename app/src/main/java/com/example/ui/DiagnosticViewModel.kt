@@ -78,6 +78,8 @@ data class DiagnosticUiState(
     val kwp2102Bytes: List<Int> = emptyList(),
     val kwpChangedIndices: Set<Int> = emptySet(),
     val ecuIdText: String = "",
+    val ssatTargetIdleRpm: Int? = null,
+    val ssatEngineRunning: Boolean? = null,
     val snackbarMessage: String? = null,
 )
 
@@ -239,12 +241,16 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                     val formattedFrame = if (initBytes.isNotEmpty()) {
                         initBytes.joinToString(" ") { "%02X".format(it) }
                     } else ""
+                    val decodedInit = if (ecu.id == "ssat_ecu" || initBytes.size >= 63) {
+                        Elm327Parser.decodeSsat2101Bytes(initBytes)
+                    } else null
                     _uiState.update {
                         it.copy(
                             connectionStatus = nextStatus,
                             dataMode = init.dataMode,
                             activeProtocolLabel = init.protocolLabel,
                             statusMessage = msg,
+                            liveValues = decodedInit?.values ?: emptyMap(),
                             lastKwpCommand = if (formattedFrame.isNotEmpty()) "2101" else if (init2102.isNotEmpty()) "2102" else "",
                             lastKwpFrameHex = formattedFrame,
                             kwpFrameCount = if (formattedFrame.isNotEmpty() || init2102.isNotEmpty()) 1 else 0,
@@ -255,6 +261,8 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                             kwp2102Bytes = init2102,
                             kwpChangedIndices = emptySet(),
                             ecuIdText = init.ecuIdText,
+                            ssatTargetIdleRpm = decodedInit?.targetIdleRpm,
+                            ssatEngineRunning = decodedInit?.engineRunning,
                             snackbarMessage = if (init.ecuResponded) "ارتباط با ${ecu.shortLabel} برقرار شد" else msg,
                         )
                     }
@@ -353,12 +361,16 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                 val formattedFrame = if (initBytes.isNotEmpty()) {
                     initBytes.joinToString(" ") { "%02X".format(it) }
                 } else ""
+                val decodedInit = if (targetEcu.id == "ssat_ecu" || initBytes.size >= 63) {
+                    Elm327Parser.decodeSsat2101Bytes(initBytes)
+                } else null
                 _uiState.update {
                     it.copy(
                         connectionStatus = nextStatus,
                         dataMode = init.dataMode,
                         activeProtocolLabel = init.protocolLabel,
                         statusMessage = statusMsg,
+                        liveValues = decodedInit?.values ?: emptyMap(),
                         lastKwpCommand = if (formattedFrame.isNotEmpty()) "2101" else if (init2102.isNotEmpty()) "2102" else "",
                         lastKwpFrameHex = formattedFrame,
                         kwpFrameCount = if (formattedFrame.isNotEmpty() || init2102.isNotEmpty()) 1 else 0,
@@ -369,6 +381,8 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                         kwp2102Bytes = init2102,
                         kwpChangedIndices = emptySet(),
                         ecuIdText = init.ecuIdText,
+                        ssatTargetIdleRpm = decodedInit?.targetIdleRpm,
+                        ssatEngineRunning = decodedInit?.engineRunning,
                         snackbarMessage = if (init.ecuResponded) "ارتباط با ایسیو ${targetEcu.shortLabel} برقرار شد" else statusMsg,
                     )
                 }
@@ -476,14 +490,21 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
             if (capturedBytes.isNotEmpty()) {
                 activeKwpReadCommands = (listOf("2101") + activeKwpReadCommands).distinct()
             }
+            val capturedDecoded = if (_uiState.value.selectedEcu.id == "ssat_ecu" || capturedBytes.size >= 63) {
+                Elm327Parser.decodeSsat2101Bytes(capturedBytes)
+            } else null
             _uiState.update { state ->
                 val pretty = if (capturedBytes.isNotEmpty()) {
                     capturedBytes.joinToString(" ") { "%02X".format(it) }
                 } else state.lastKwpFrameHex
+                val mergedValues = if (capturedDecoded != null) {
+                    state.liveValues + capturedDecoded.values
+                } else state.liveValues
                 state.copy(
                     isSniffing = false,
                     connectionStatus = if (capturedBytes.isNotEmpty()) ConnectionStatus.CONNECTED else state.connectionStatus,
                     dataMode = if (capturedBytes.isNotEmpty()) EcuDataMode.KWP_SESSION else state.dataMode,
+                    liveValues = mergedValues,
                     lastKwpCommand = if (capturedBytes.isNotEmpty()) "2101" else state.lastKwpCommand,
                     lastKwpFrameHex = pretty,
                     kwpPrevBytes = if (capturedBytes.isNotEmpty()) state.kwpBytes else state.kwpPrevBytes,
@@ -491,6 +512,8 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                     kwpFrameCount = if (capturedBytes.isNotEmpty()) state.kwpFrameCount + 1 else state.kwpFrameCount,
                     kwpLastUpdatedTime = if (capturedBytes.isNotEmpty()) nowTime() else state.kwpLastUpdatedTime,
                     ecuIdText = parsedId.ifEmpty { state.ecuIdText },
+                    ssatTargetIdleRpm = capturedDecoded?.targetIdleRpm ?: state.ssatTargetIdleRpm,
+                    ssatEngineRunning = capturedDecoded?.engineRunning ?: state.ssatEngineRunning,
                     statusMessage = if (capturedBytes.isNotEmpty()) "فریم خام 2101 (${capturedBytes.size} بایت) دریافت شد و ATH1 فعال ماند" else "ثبت فریم خام کامل شد",
                     snackbarMessage = "گزارش ATH1 ثبت شد و برای پایداری داده زنده فعال ماند.",
                 )
@@ -533,6 +556,8 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                         kwp2102Bytes = emptyList(),
                         kwpChangedIndices = emptySet(),
                         ecuIdText = "",
+                        ssatTargetIdleRpm = null,
+                        ssatEngineRunning = null,
                         snackbarMessage = "حالت نمایشی فعال شد — داده واقعی از خودرو نیست",
                     )
                 }
@@ -564,6 +589,8 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                     kwp2102Bytes = emptyList(),
                     kwpChangedIndices = emptySet(),
                     ecuIdText = "",
+                    ssatTargetIdleRpm = null,
+                    ssatEngineRunning = null,
                     statusMessage = "اتصال قطع شد",
                 )
             }
@@ -599,6 +626,19 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
         val s = _uiState.value
         val sb = StringBuilder()
         sb.appendLine("ECU: ${s.selectedEcu.shortLabel} | ID: ${s.ecuIdText.ifEmpty { "--" }} | ATRV: ${s.liveValues[TelemetryParam.VOLTAGE] ?: "--"}V")
+        val decoded = if (s.selectedEcu.id == "ssat_ecu" || s.kwpBytes.size >= 63) {
+            Elm327Parser.decodeSsat2101Bytes(s.kwpBytes)
+        } else null
+        if (decoded != null) {
+            val rpm = decoded.values[TelemetryParam.RPM]?.toInt() ?: 0
+            val idle = decoded.targetIdleRpm ?: 0
+            val ect = decoded.values[TelemetryParam.COOLANT]?.toInt() ?: 0
+            val iat = decoded.values[TelemetryParam.INTAKE_TEMP]?.toInt() ?: 0
+            val tps = decoded.values[TelemetryParam.THROTTLE]?.toInt() ?: 0
+            val load = decoded.values[TelemetryParam.LOAD]?.toInt() ?: 0
+            val map = decoded.values[TelemetryParam.MAP]?.toInt()
+            sb.appendLine("DECODED: RPM=$rpm (idle=$idle) | ECT=${ect}C | IAT=${iat}C | TPS=${tps}% | LOAD=${load}% | MAP=${map ?: "--"}kPa")
+        }
         if (s.kwp2102Bytes.isNotEmpty()) {
             sb.appendLine("2102: " + s.kwp2102Bytes.joinToString(" ") { "%02X".format(it) })
         }
@@ -675,6 +715,12 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                                         val pretty = if (newBytes.isNotEmpty()) {
                                             newBytes.joinToString(" ") { "%02X".format(it) }
                                         } else Elm327Parser.formatHexBytes(cleaned)
+                                        val decoded = if (_uiState.value.selectedEcu.id == "ssat_ecu" || newBytes.size >= 63) {
+                                            Elm327Parser.decodeSsat2101Bytes(newBytes)
+                                        } else null
+                                        if (decoded != null) {
+                                            currentValues.putAll(decoded.values)
+                                        }
                                         _uiState.update { state ->
                                             val ref = state.kwpBaselineBytes.ifEmpty { state.kwpBytes }
                                             val changed = buildSet {
@@ -691,6 +737,8 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                                                 kwpChangedIndices = changed,
                                                 kwpFrameCount = nextCount,
                                                 kwpLastUpdatedTime = nowTime(),
+                                                ssatTargetIdleRpm = decoded?.targetIdleRpm ?: state.ssatTargetIdleRpm,
+                                                ssatEngineRunning = decoded?.engineRunning ?: state.ssatEngineRunning,
                                             )
                                         }
                                         if (cycle == 0 || cycle % 10 == 0) {

@@ -215,6 +215,54 @@ object Elm327Parser {
     }
 
     /**
+     * Decoded real-time telemetry extracted from a verified SSAT KWP2000 2101 payload
+     * (e.g. I4A11120----KH-H43M-1-12, 90 payload bytes after "61 01"):
+     * - B00: Coolant Temp = A - 40 (°C)           [Off: 81°C, Base: 90°C, Curr: 92°C]
+     * - B01 bit 7: Engine Running flag            [Off: 0x3D, Run: 0xBD]
+     * - B02: Intake Air Temp = A - 40 (°C)        [Off: 48°C, Base: 57°C, Curr: 56°C]
+     * - B07: Throttle Position approx = A (%)     [Off: 0%, Base: 6%, Curr: 0%]
+     * - B08: Relative Load approx = A (%)         [Off: 0%, Base: 37%, Curr: 31%]
+     * - B19:B20 LE: Engine RPM = B19 + B20*256    [Off: 0, Base: 2081, Curr: 1332]
+     * - B21:B22 LE: Target Idle RPM = B21+B22*256 [Off: 888, Base: 900, Curr: 898]
+     * - B62: Manifold Pressure = A * 0.75 (kPa)   [Off: 99, Base: 61, Curr: 35]
+     */
+    data class SsatDecodedTelemetry(
+        val values: Map<TelemetryParam, Float>,
+        val targetIdleRpm: Int?,
+        val engineRunning: Boolean?,
+    )
+
+    fun decodeSsat2101Bytes(bytes: List<Int>): SsatDecodedTelemetry? {
+        if (bytes.size < 23) return null
+        val rpm = bytes[19] + (bytes[20] shl 8)
+        val targetIdle = bytes[21] + (bytes[22] shl 8)
+        // Guard against legacy truncated/shifted frames
+        if (rpm !in 0..8500 || targetIdle !in 400..2200) return null
+
+        val coolantC = (bytes[0] - 40).toFloat()
+        val intakeC = (bytes[2] - 40).toFloat()
+        if (coolantC !in -40f..160f || intakeC !in -40f..140f) return null
+
+        val map = linkedMapOf<TelemetryParam, Float>()
+        map[TelemetryParam.RPM] = rpm.toFloat()
+        map[TelemetryParam.COOLANT] = coolantC
+        map[TelemetryParam.INTAKE_TEMP] = intakeC
+        map[TelemetryParam.THROTTLE] = bytes[7].coerceIn(0, 100).toFloat()
+        map[TelemetryParam.LOAD] = bytes[8].coerceIn(0, 100).toFloat()
+        if (bytes.size >= 63) {
+            val mapKpa = (bytes[62] * 0.75f).coerceIn(0f, 255f)
+            map[TelemetryParam.MAP] = mapKpa
+        }
+
+        val running = (bytes[1] and 0x80) != 0
+        return SsatDecodedTelemetry(
+            values = map,
+            targetIdleRpm = targetIdle,
+            engineRunning = running,
+        )
+    }
+
+    /**
      * Extracts readable ASCII ECU identification text from a KWP2000 1A80 -> 5A80 response
      * (e.g. SSAT "I4A11120----KH-H43M-1-12").
      */
