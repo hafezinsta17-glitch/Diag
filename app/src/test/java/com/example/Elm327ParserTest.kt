@@ -103,13 +103,28 @@ class Elm327ParserTest {
 
         assertTrue(Elm327Parser.isValidKwpDataResponse("61 01 0D 20"))
         assertTrue(Elm327Parser.isValidKwpDataResponse("61021B09"))
-        // Real SSAT 2101 reply captured on ATSP5 / 8111F1 with ELM327 v2.1
+        // Real SSAT 2101 replies captured on ATSP5 / 8111F1 with ELM327 v2.1 (running + ignition ON)
         assertTrue(Elm327Parser.isValidKwpDataResponse("5C BD 15000016474D01E70F841279007403 2D0000 A2D8"))
+        assertTrue(Elm327Parser.isValidKwpDataResponse("5C 3D 16 00 00 00 FF 00 B0 00 00 00 00 B3 96 EC 11 00 00 00 9A 09 00 81 01 7A 03 00 7A E1 03 00 10"))
         assertFalse(Elm327Parser.isValidKwpDataResponse("61 01"))
         assertFalse(Elm327Parser.isValidKwpDataResponse("7F 21 12"))
 
-        // Real SSAT 1800FF00 reply captured on ATSP5 / 8111F1
+        // Real SSAT 1800FF00 replies (with and without ATH1 headers)
         assertEquals(listOf("P1661"), Elm327Parser.parseDtcCodes("58011661E1", "58"))
+        assertEquals(listOf("P1661"), Elm327Parser.parseDtcCodes("85 F1 11 58 01 16 61 E1 38", "58"))
+
+        // Real SSAT 1A80 ECU identification frame
+        val raw1A80 = "80 F1 11 73 5A 80 FF FF FF FF FF FF FF FF FF FF FF FF FF FF 49 34 41 31 31 31 32 30 2D 2D 2D 2D 4B 48 2D 48 34 33 4D 2D 31 2D 31 32 FF FF FF FF"
+        assertEquals("I4A11120----KH-H43M-1-12", Elm327Parser.parseKwpEcuId1A80(raw1A80))
+
+        // Live byte matrix helpers
+        val offBytes = Elm327Parser.parseHexBytes("5C 3D 16 00 00 00 FF 00 B0 00 00 00 00 B3 96 EC 11 00 00 00 9A 09 00 81 01 7A 03 00 7A E1 03 00 10")
+        assertEquals(33, offBytes.size)
+        assertEquals(0x5C, offBytes.first())
+        assertEquals(0x10, offBytes.last())
+
+        assertEquals(listOf(0x20, 0x0C), Elm327Parser.parse2102DataBytes("61 02 20 0C"))
+        assertEquals(listOf(0x20, 0x0C), Elm327Parser.parse2102DataBytes("94 F1 11 61 02 20 0C 6F"))
     }
 
     @Test

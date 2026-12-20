@@ -22,7 +22,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -35,18 +38,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import com.example.model.ConnectionStatus
 import com.example.model.EcuDataMode
 import com.example.model.TelemetryParam
@@ -78,10 +91,23 @@ fun LiveDataScreen(
     onOpenParamChart: (TelemetryParam) -> Unit,
     onInspectKwpFrames: () -> Unit,
     onOpenFaults: () -> Unit,
+    onCaptureKwpBaseline: () -> Unit,
+    onClearKwpBaseline: () -> Unit,
+    onBuildKwpReport: () -> String,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val gridParams = TelemetryParam.entries.filter { it != TelemetryParam.RPM }
+    val isKwpActive = uiState.connectionStatus == ConnectionStatus.CONNECTED && uiState.dataMode == EcuDataMode.KWP_SESSION
+    var copiedReport by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+
+    LaunchedEffect(copiedReport) {
+        if (copiedReport) {
+            delay(1800L)
+            copiedReport = false
+        }
+    }
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 156.dp),
@@ -121,7 +147,7 @@ fun LiveDataScreen(
             }
         }
 
-        if (uiState.connectionStatus == ConnectionStatus.CONNECTED && uiState.dataMode == EcuDataMode.KWP_SESSION) {
+        if (isKwpActive) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Surface(
                     modifier = Modifier
@@ -129,11 +155,11 @@ fun LiveDataScreen(
                         .testTag("kwp_live_frame_card"),
                     shape = RoundedCornerShape(18.dp),
                     color = ElevatedCard,
-                    border = BorderStroke(1.dp, DiagCyan.copy(alpha = 0.5f)),
+                    border = BorderStroke(1.dp, DiagCyan.copy(alpha = 0.55f)),
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -146,7 +172,7 @@ fun LiveDataScreen(
                             ) {
                                 Icon(Icons.Rounded.Memory, contentDescription = null, tint = DiagCyan, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = "داده زنده KWP2000 (${uiState.lastKwpCommand.ifEmpty { "2101" }})",
+                                    text = "پارامترهای خام KWP2000 (${uiState.selectedEcu.shortLabel})",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = DiagCyan,
                                 )
@@ -157,35 +183,116 @@ fun LiveDataScreen(
                                 color = HealthyGreen,
                             )
                         }
+
+                        // Real-time summary pills: battery voltage + 2101 byte length + 2102 live bytes
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HighlightStatPill(
+                                title = "ولتاژ باتری",
+                                value = formatTelemetryValue(TelemetryParam.VOLTAGE, uiState.liveValues[TelemetryParam.VOLTAGE]),
+                                unit = "V",
+                                tint = paramStatusColor(TelemetryParam.VOLTAGE, uiState.liveValues[TelemetryParam.VOLTAGE]),
+                                modifier = Modifier.weight(1f),
+                            )
+                            HighlightStatPill(
+                                title = "سایز 2101",
+                                value = "${uiState.kwpBytes.size}",
+                                unit = "B",
+                                tint = DiagCyan,
+                                modifier = Modifier.weight(1f),
+                            )
+                            val b2102Text = if (uiState.kwp2102Bytes.isEmpty()) "--" else uiState.kwp2102Bytes.joinToString(" ") { "%02X".format(it) }
+                            HighlightStatPill(
+                                title = "سرویس 2102",
+                                value = b2102Text,
+                                unit = "hex",
+                                tint = MotoAmber,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        if (uiState.ecuIdText.isNotBlank()) {
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = DiagCyan.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, DiagCyan.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "ECU ID: ${uiState.ecuIdText}",
+                                        style = MonoSmall.copy(color = DiagCyan),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+
                         Text(
-                            text = "این ایسیو به جای Mode 01 از فریم اختصاصی KWP2000 استفاده می‌کند. با زدن دکمه «ثبت با هدر (ATH1)» و کپی از ترمینال می‌توانید ساختار کامل بایت‌ها را ارسال کنید.",
+                            text = "این ایسیو از استاندارد OBD-II Mode 01 پشتیبانی نمی‌کند و تمام پارامترها را در فریم 2101 می‌فرستد. «ثبت مرجع» را در دور آرام بزنید و کمی گاز دهید؛ بایت‌های متغیر با رنگ زرد مشخص می‌شوند.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = ObsidianBg,
-                            border = BorderStroke(1.dp, HairlineBorder),
-                        ) {
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                Text(
-                                    text = uiState.lastKwpFrameHex.ifEmpty { "در انتظار دریافت فریم 2101..." },
-                                    style = MonoSmall.copy(fontSize = 11.sp),
-                                    color = HealthyGreen,
-                                    modifier = Modifier.padding(10.dp),
-                                )
-                            }
-                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Button(
+                                onClick = onCaptureKwpBaseline,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MotoAmber, contentColor = ObsidianBg),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("kwp_baseline_button"),
+                            ) {
+                                Icon(Icons.Rounded.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (uiState.kwpBaselineBytes.isEmpty()) "ثبت مرجع مقایسه" else "مرجع جدید",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(onBuildKwpReport()))
+                                    copiedReport = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, DiagCyan.copy(alpha = 0.6f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = if (copiedReport) HealthyGreen else DiagCyan),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("kwp_copy_report_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedReport) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (copiedReport) "کپی شد" else "کپی", style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (uiState.kwpBaselineBytes.isNotEmpty()) {
+                                TextButton(onClick = onClearKwpBaseline) {
+                                    Text("لغو", color = TextMuted, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
                                 onClick = onInspectKwpFrames,
                                 enabled = !uiState.isSniffing,
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = DiagCyan, contentColor = ObsidianBg),
+                                border = BorderStroke(1.dp, HealthyGreen.copy(alpha = 0.5f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = HealthyGreen),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("kwp_inspect_ath1_button"),
@@ -197,8 +304,8 @@ fun LiveDataScreen(
                             OutlinedButton(
                                 onClick = onOpenFaults,
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MotoAmber.copy(alpha = 0.6f)),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MotoAmber),
+                                border = BorderStroke(1.dp, FaultRed.copy(alpha = 0.55f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = FaultRed),
                                 modifier = Modifier.testTag("kwp_open_faults_button"),
                             ) {
                                 Icon(Icons.Rounded.ErrorOutline, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -209,10 +316,89 @@ fun LiveDataScreen(
                     }
                 }
             }
+
+            // Live changing 2101 byte grid — real values, real deltas!
+            if (uiState.kwpBytes.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        text = if (uiState.kwpBaselineBytes.isNotEmpty()) {
+                            "بایت‌های زنده 2101 (تغییرات نسبت به مرجع: ${uiState.kwpChangedIndices.size} مورد)"
+                        } else {
+                            "بایت‌های زنده 2101 (${uiState.kwpBytes.size} بایت — هگز / دسیمال)"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary,
+                    )
+                }
+                items(uiState.kwpBytes.size, key = { "kwp_b_$it" }) { idx ->
+                    val byteVal = uiState.kwpBytes[idx]
+                    val baseVal = uiState.kwpBaselineBytes.getOrNull(idx)
+                    val changed = idx in uiState.kwpChangedIndices
+                    val borderColor = if (changed) MotoAmber else HairlineBorder
+                    val bgColor = if (changed) MotoAmber.copy(alpha = 0.14f) else ElevatedCard
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = bgColor,
+                        border = BorderStroke(1.dp, borderColor),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Text(
+                                        text = "B%02d".format(idx),
+                                        style = MonoSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                        color = if (changed) MotoAmber else TextMuted,
+                                    )
+                                }
+                                if (changed) {
+                                    Text("تغییر", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = MotoAmber)
+                                }
+                            }
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Row(
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "%02X".format(byteVal),
+                                        style = MonoMedium.copy(fontSize = 18.sp),
+                                        color = if (changed) MotoAmber else HealthyGreen,
+                                    )
+                                    Text(
+                                        text = "$byteVal",
+                                        style = MonoSmall.copy(fontSize = 11.sp),
+                                        color = TextSecondary,
+                                        modifier = Modifier.padding(bottom = 2.dp),
+                                    )
+                                }
+                            }
+                            if (baseVal != null && baseVal != byteVal) {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Text(
+                                        text = "%02X -> %02X".format(baseVal, byteVal),
+                                        style = MonoSmall.copy(fontSize = 10.sp),
+                                        color = MotoAmber.copy(alpha = 0.9f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        // Hero RPM Gauge Card
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        // Control Bar (visible in all modes)
+        if (!isKwpActive) {
+            // Hero RPM Gauge Card (OBD-II Mode 01 & Demo)
+            item(span = { GridItemSpan(maxLineSpan) }) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -265,6 +451,7 @@ fun LiveDataScreen(
                 }
             }
         }
+        }
 
         // Control Bar
         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -308,100 +495,102 @@ fun LiveDataScreen(
             }
         }
 
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Text(
-                text = "برای رسم نمودار زنده هر پارامتر روی کارت آن ضربه بزنید",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextMuted,
-            )
-        }
-
-        // Live Parameter Grid Cards
-        items(gridParams, key = { it.id }) { param ->
-            val value = uiState.liveValues[param]
-            val tint = paramStatusColor(param, value)
-            val norm = if (value == null) 0f else {
-                ((value - param.minRange) / (param.maxRange - param.minRange).coerceAtLeast(1f)).coerceIn(0f, 1f)
+        if (!isKwpActive) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    text = "برای رسم نمودار زنده هر پارامتر روی کارت آن ضربه بزنید",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
             }
 
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { onOpenParamChart(param) }
-                    .testTag("param_card_${param.id}"),
-                shape = RoundedCornerShape(16.dp),
-                color = ElevatedCard,
-                border = BorderStroke(1.dp, if (tint == FaultRed) FaultRed.copy(alpha = 0.5f) else HairlineBorder),
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = param.shortTitleFa,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ShowChart,
-                            contentDescription = "مشاهده نمودار",
-                            tint = TextMuted,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+            // Live Parameter Grid Cards
+            items(gridParams, key = { it.id }) { param ->
+                val value = uiState.liveValues[param]
+                val tint = paramStatusColor(param, value)
+                val norm = if (value == null) 0f else {
+                    ((value - param.minRange) / (param.maxRange - param.minRange).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                }
 
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onOpenParamChart(param) }
+                        .testTag("param_card_${param.id}"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = ElevatedCard,
+                    border = BorderStroke(1.dp, if (tint == FaultRed) FaultRed.copy(alpha = 0.5f) else HairlineBorder),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = formatTelemetryValue(param, value),
-                                style = MonoMedium.copy(fontSize = 21.sp),
-                                color = if (value == null) TextMuted else TextPrimary,
+                                text = param.shortTitleFa,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                            Text(
-                                text = param.unit,
-                                style = MonoSmall.copy(fontSize = 11.sp),
-                                color = tint,
-                                modifier = Modifier.padding(bottom = 2.dp),
+                            Icon(
+                                imageVector = Icons.Rounded.ShowChart,
+                                contentDescription = "مشاهده نمودار",
+                                tint = TextMuted,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
-                    }
 
-                    // Mini telemetry bar
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(ObsidianBg),
-                    ) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Row(
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = formatTelemetryValue(param, value),
+                                    style = MonoMedium.copy(fontSize = 21.sp),
+                                    color = if (value == null) TextMuted else TextPrimary,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = param.unit,
+                                    style = MonoSmall.copy(fontSize = 11.sp),
+                                    color = tint,
+                                    modifier = Modifier.padding(bottom = 2.dp),
+                                )
+                            }
+                        }
+
+                        // Mini telemetry bar
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(norm)
+                                .fillMaxWidth()
                                 .height(5.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(tint),
-                        )
-                    }
+                                .background(ObsidianBg),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(norm)
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(tint),
+                            )
+                        }
 
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Text(
-                            text = "PID ${param.pidCommand}",
-                            style = MonoSmall.copy(fontSize = 10.sp),
-                            color = TextMuted,
-                        )
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                text = "PID ${param.pidCommand}",
+                                style = MonoSmall.copy(fontSize = 10.sp),
+                                color = TextMuted,
+                            )
+                        }
                     }
                 }
             }

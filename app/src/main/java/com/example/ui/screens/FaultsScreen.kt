@@ -115,7 +115,15 @@ fun FaultsScreen(
             onDismissRequest = { showClearConfirm = false },
             containerColor = ElevatedCard,
             title = {
-                Text("پاک کردن کدهای خطا (Mode 04)", style = MaterialTheme.typography.titleLarge, color = FaultRed)
+                Text(
+                    text = if (uiState.dataMode == com.example.model.EcuDataMode.KWP_SESSION || uiState.selectedEcu.id == "ssat_ecu") {
+                        "پاک کردن کدهای خطا (14FF00 / Mode 04)"
+                    } else {
+                        "پاک کردن کدهای خطا (Mode 04)"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    color = FaultRed,
+                )
             },
             text = {
                 Text(

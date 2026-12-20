@@ -276,6 +276,9 @@ fun IranianDiagApp(
                                 onOpenParamChart = viewModel::openParamInChart,
                                 onInspectKwpFrames = viewModel::runSsatFrameInspector,
                                 onOpenFaults = { viewModel.navigateTo(MainDestination.FAULTS) },
+                                onCaptureKwpBaseline = viewModel::captureKwpBaseline,
+                                onClearKwpBaseline = viewModel::clearKwpBaseline,
+                                onBuildKwpReport = viewModel::buildKwpByteReport,
                                 onDisconnect = viewModel::disconnect,
                             )
 

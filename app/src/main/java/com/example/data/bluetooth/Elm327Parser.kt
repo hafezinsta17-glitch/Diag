@@ -157,6 +157,55 @@ object Elm327Parser {
         return hex.chunked(2).joinToString(" ")
     }
 
+    fun parseHexBytes(raw: String): List<Int> {
+        val hex = extractHexStream(raw, echoedCommand = null)
+        if (hex.isEmpty()) return emptyList()
+        return hex.chunked(2).mapNotNull { pair ->
+            if (pair.length == 2) pair.toIntOrNull(16) else null
+        }
+    }
+
+    fun parse2102DataBytes(raw: String): List<Int> {
+        val hex = extractHexStream(raw, echoedCommand = null)
+        val idx = findHeaderOnByteBoundary(hex, "6102")
+        if (idx < 0 || idx + 4 >= hex.length) return emptyList()
+        val payload = hex.substring(idx + 4)
+        val bytes = payload.chunked(2).mapNotNull { pair ->
+            if (pair.length == 2) pair.toIntOrNull(16) else null
+        }
+        // When ATH1 is ON (e.g. "94 F1 11 61 02 20 0C 6F"), drop the single trailing checksum byte
+        return if (idx >= 6 && bytes.size == 3) bytes.take(2) else bytes
+    }
+
+    /**
+     * Extracts readable ASCII ECU identification text from a KWP2000 1A80 -> 5A80 response
+     * (e.g. SSAT "I4A11120----KH-H43M-1-12").
+     */
+    fun parseKwpEcuId1A80(raw: String): String? {
+        val hex = extractHexStream(raw, echoedCommand = null)
+        val idx = findHeaderOnByteBoundary(hex, "5A80")
+        if (idx < 0) return null
+        val payload = hex.substring(idx + 4)
+        val sb = StringBuilder()
+        val segments = mutableListOf<String>()
+        for (pair in payload.chunked(2)) {
+            if (pair.length != 2) break
+            val b = pair.toIntOrNull(16) ?: continue
+            if (b in 0x20..0x7E) {
+                sb.append(b.toChar())
+            } else if (sb.isNotEmpty()) {
+                val seg = sb.toString().trim()
+                if (seg.length >= 6) segments.add(seg)
+                sb.setLength(0)
+            }
+        }
+        if (sb.isNotEmpty()) {
+            val seg = sb.toString().trim()
+            if (seg.length >= 6) segments.add(seg)
+        }
+        return segments.maxByOrNull { it.length }
+    }
+
     /**
      * Extracts the 2-hex-digit ECU physical address from a KWP/ISO header (e.g. "8110F1" -> "10").
      */

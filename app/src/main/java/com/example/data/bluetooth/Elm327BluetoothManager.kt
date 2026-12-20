@@ -35,6 +35,7 @@ data class ElmInitResult(
     val elmVersion: String,
     val isCloneV21: Boolean,
     val lastRawHint: String = "",
+    val ecuIdText: String = "",
 )
 
 data class DeepScanResult(
@@ -392,6 +393,16 @@ class Elm327BluetoothManager(private val context: Context) {
                     }
 
                     if (sessionOpened || workingReads.isNotEmpty()) {
+                        // Read ECU software/hardware ID once (1A80 -> e.g. I4A11120----KH-H43M-1-12)
+                        var ecuIdText = ""
+                        delay(80L)
+                        val idRes = probeCommand("1A80", timeoutMs = 2400L, onLog = onLog)
+                        if (idRes != null) {
+                            ecuIdText = Elm327Parser.parseKwpEcuId1A80(idRes).orEmpty()
+                            if (ecuIdText.isNotEmpty()) {
+                                onLog(false, "شناسه ایسیو: $ecuIdText", false)
+                            }
+                        }
                         val dpLabel = fetchActiveProtocolLabel(protocol, header)
                         val hit = ElmInitResult(
                             protocolLabel = "$dpLabel (نشست KWP)",
@@ -404,6 +415,7 @@ class Elm327BluetoothManager(private val context: Context) {
                             elmVersion = elmVersion,
                             isCloneV21 = isCloneV21,
                             lastRawHint = firstDataFrame.ifEmpty { lastRawHint },
+                            ecuIdText = ecuIdText,
                         )
                         // Return immediately on physical KWP data hit (e.g. 8111F1 -> 2101)
                         if (workingReads.isNotEmpty()) {
@@ -549,35 +561,56 @@ class Elm327BluetoothManager(private val context: Context) {
     /**
      * Captures raw KWP2000 responses with headers (ATH1) and spaces (ATS1) ON so manufacturer
      * frames (e.g. SSAT 2101/2102/1800FF00/1A80) can be inspected without ELM327 truncation.
+     * Drains any late in-flight bytes before probing so responses stay aligned with commands.
      */
     suspend fun runSsatFrameInspector(
         ecu: EcuProfile,
         activeHeader: String?,
         onLog: (isOutgoing: Boolean, text: String, isError: Boolean) -> Unit,
-    ): String = withContext(Dispatchers.IO) {
-        if (!isConnected) return@withContext "ابتدا به آداپتور بلوتوث ELM327 متصل شوید."
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        if (!isConnected) return@withContext ("" to "")
         val targetHdr = activeHeader ?: ecu.customHeader ?: "8111F1"
         onLog(false, "=== ثبت فریم خام با هدر (ATH1/ATS1) روی ATSP5/$targetHdr ===", false)
+
+        // Wait for any cancelled poll reply to finish arriving on K-Line
+        delay(350L)
+        drainInputQuietly()
 
         val setup = listOf("ATSP5", "ATSH$targetHdr", "ATH1", "ATS1")
         for (cmd in setup) {
             onLog(true, cmd, false)
             val cleaned = Elm327Parser.cleanResponse(sendRawCommand(cmd, 1800L).getOrNull().orEmpty())
             onLog(false, cleaned.ifEmpty { "OK" }, false)
+            delay(100L)
         }
 
-        val probeCmds = listOf("1081", "2101", "2102", "2103", "2104", "2105", "1A80", "1A91", "1800FF00", "03")
+        // Open KWP session cleanly and discard any stray buffered line before 2101
+        drainInputQuietly()
+        onLog(true, "[H1] 1081", false)
+        val sRaw = sendRawCommand("1081", 2400L).getOrNull().orEmpty()
+        onLog(false, Elm327Parser.cleanResponse(sRaw).ifEmpty { "NO DATA" }, false)
+        delay(220L)
+
+        val probeCmds = listOf("2101", "2101", "2102", "2110", "2120", "1A80", "1800FF00", "03")
         var lastData = ""
-        for (cmd in probeCmds) {
-            onLog(true, "[H1] $cmd", false)
-            val raw = sendRawCommand(cmd, 2600L).getOrNull().orEmpty()
+        var parsedId = ""
+        for ((index, cmd) in probeCmds.withIndex()) {
+            drainInputQuietly()
+            val label = if (cmd == "2101") "[H1] 2101 #${index + 1}" else "[H1] $cmd"
+            onLog(true, label, false)
+            val raw = sendRawCommand(cmd, 2800L).getOrNull().orEmpty()
             val cleaned = Elm327Parser.cleanResponse(raw).ifEmpty { "NO DATA" }
             val isErr = Elm327Parser.isErrorResponse(cleaned) || Elm327Parser.isNegativeResponse(cleaned)
             onLog(false, cleaned, isErr)
             if (cmd == "2101" && !isErr && cleaned != "NO DATA") {
                 lastData = cleaned
+            } else if (cmd == "1A80" && !isErr && cleaned != "NO DATA") {
+                parsedId = Elm327Parser.parseKwpEcuId1A80(cleaned).orEmpty()
+                if (parsedId.isNotEmpty()) {
+                    onLog(false, "شناسه ایسیو: $parsedId", false)
+                }
             }
-            delay(60L)
+            delay(200L)
         }
 
         // Restore clean parser mode so normal polling continues without header interference
@@ -585,8 +618,29 @@ class Elm327BluetoothManager(private val context: Context) {
         sendRawCommand("ATS0", 1500L)
         sendRawCommand("ATSP5", 1500L)
         sendRawCommand("ATSH$targetHdr", 1500L)
+        delay(120L)
         onLog(false, "=== پایان ثبت فریم خام (ATH0/ATS0 بازیابی شد) ===", false)
-        lastData
+        lastData to parsedId
+    }
+
+    private suspend fun drainInputQuietly() = ioMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val input = inputStream ?: return@withContext
+            val scratch = ByteArray(256)
+            val deadline = System.currentTimeMillis() + 180L
+            var lastReadAt = System.currentTimeMillis()
+            while (System.currentTimeMillis() < deadline) {
+                val avail = runCatching { input.available() }.getOrDefault(0)
+                if (avail > 0) {
+                    runCatching { input.read(scratch, 0, minOf(avail, scratch.size)) }
+                    lastReadAt = System.currentTimeMillis()
+                } else if (System.currentTimeMillis() - lastReadAt > 60L) {
+                    break
+                } else {
+                    delay(15L)
+                }
+            }
+        }
     }
 
     private suspend fun probeCommand(
@@ -626,9 +680,10 @@ class Elm327BluetoothManager(private val context: Context) {
             }
 
             try {
-                // Drain stale bytes cleanly
+                // Drain stale bytes cleanly so a late response never shifts the next command
+                val drainBuf = ByteArray(256)
                 while (input.available() > 0) {
-                    input.read()
+                    input.read(drainBuf, 0, minOf(input.available(), drainBuf.size))
                 }
                 val payload = (command.trim() + "\r").toByteArray(Charsets.US_ASCII)
                 out.write(payload)
