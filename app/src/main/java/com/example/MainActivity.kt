@@ -265,6 +265,7 @@ fun IranianDiagApp(
                                 onConnectDevice = viewModel::connectToDevice,
                                 onDisconnect = viewModel::disconnect,
                                 onToggleDemo = viewModel::toggleDemoMode,
+                                onRunDeepProbe = viewModel::runDeepDiagnosticSniffer,
                                 onNavigate = viewModel::navigateTo,
                             )
 
@@ -298,6 +299,7 @@ fun IranianDiagApp(
                                 uiState = uiState,
                                 scanLogs = scanLogs,
                                 onSendCommand = viewModel::sendCustomTerminalCommand,
+                                onRunDeepProbe = viewModel::runDeepDiagnosticSniffer,
                                 onClearTerminal = viewModel::clearTerminalLogs,
                                 onDeleteLog = viewModel::deleteScanLog,
                                 onClearAllLogs = viewModel::clearAllScanLogs,

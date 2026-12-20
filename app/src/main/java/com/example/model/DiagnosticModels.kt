@@ -64,11 +64,18 @@ data class BluetoothDeviceUi(
     val bondState: Int = 12,
 )
 
+enum class EcuDataMode(val labelFa: String) {
+    NONE("بدون پاسخ ایسیو"),
+    OBD_MODE_01("OBD-II استاندارد (Mode 01)"),
+    KWP_SESSION("نشست تخصصی KWP2000 (10/21/18)"),
+}
+
 enum class ConnectionStatus(val labelFa: String) {
     DISCONNECTED("قطع"),
     CONNECTING("در حال اتصال..."),
-    INITIALIZING("راه‌اندازی پروتکل ایسیو..."),
-    CONNECTED("متصل به آداپتور"),
+    INITIALIZING("در حال بررسی ایسیو..."),
+    CONNECTED("متصل به ایسیو"),
+    ADAPTER_ONLY("آداپتور متصل — بدون داده"),
     DEMO("حالت نمایشی (شبیه‌سازی)"),
     ERROR("خطا در اتصال"),
 }

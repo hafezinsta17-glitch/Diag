@@ -39,7 +39,9 @@ import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Troubleshoot
 import androidx.compose.material.icons.rounded.TwoWheeler
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -76,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.BluetoothDeviceUi
 import com.example.model.ConnectionStatus
+import com.example.model.EcuDataMode
 import com.example.model.EcuProfile
 import com.example.model.MainDestination
 import com.example.model.TelemetryParam
@@ -110,6 +113,7 @@ fun ConnectScreen(
     onConnectDevice: (BluetoothDeviceUi) -> Unit,
     onDisconnect: () -> Unit,
     onToggleDemo: () -> Unit,
+    onRunDeepProbe: () -> Unit,
     onNavigate: (MainDestination) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -201,7 +205,10 @@ fun ConnectScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (uiState.connectionStatus == ConnectionStatus.CONNECTED || uiState.connectionStatus == ConnectionStatus.DEMO) {
+                            if (uiState.connectionStatus == ConnectionStatus.CONNECTED ||
+                                uiState.connectionStatus == ConnectionStatus.DEMO ||
+                                uiState.connectionStatus == ConnectionStatus.ADAPTER_ONLY
+                            ) {
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Button(
                                     onClick = onDisconnect,
@@ -228,6 +235,109 @@ fun ConnectScreen(
         if (uiState.connectionStatus == ConnectionStatus.DEMO) {
             item {
                 DemoModeBanner(onExitDemo = onDisconnect)
+            }
+        }
+
+        if (uiState.connectionStatus == ConnectionStatus.ADAPTER_ONLY ||
+            (uiState.connectionStatus == ConnectionStatus.CONNECTED && uiState.dataMode == EcuDataMode.KWP_SESSION)
+        ) {
+            item {
+                val isAdapterOnly = uiState.connectionStatus == ConnectionStatus.ADAPTER_ONLY
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ecu_diag_warning_banner"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MotoAmber.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, MotoAmber.copy(alpha = 0.5f)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = "هشدار ارتباط ایسیو",
+                                tint = MotoAmber,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (isAdapterOnly) {
+                                        "آداپتور متصل شد اما داده‌ای از ایسیو دریافت نشد"
+                                    } else {
+                                        "نشست KWP2000 باز شد (بدون پاسخ Mode 01)"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MotoAmber,
+                                )
+                                Text(
+                                    text = if (isAdapterOnly) {
+                                        "مطمئن شوید سوئیچ خودرو باز است. برای بررسی تمام پروتکل‌های KWP/CAN روی «تست عمیق پروتکل» بزنید یا پاسخ خام را در ترمینال ببینید."
+                                    } else {
+                                        "این ایسیو احتمالاً از فریم‌های اختصاصی 21xx/18xx استفاده می‌کند. برای بررسی دقیق، تست عمیق یا ترمینال را باز کنید."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextPrimary.copy(alpha = 0.9f),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = onRunDeepProbe,
+                                enabled = !uiState.isSniffing,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MotoAmber,
+                                    contentColor = ObsidianBg,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("run_deep_probe_button"),
+                            ) {
+                                if (uiState.isSniffing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = ObsidianBg,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Troubleshoot,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("تست عمیق پروتکل", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { onNavigate(MainDestination.TOOLS) },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MotoAmber.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MotoAmber),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.testTag("open_terminal_from_banner"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Terminal,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("ترمینال", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -513,8 +623,11 @@ fun ConnectScreen(
             items(uiState.pairedDevices, key = { it.address }) { device ->
                 val isCurrent = uiState.connectedDevice?.address == device.address &&
                     (uiState.connectionStatus == ConnectionStatus.CONNECTED ||
+                        uiState.connectionStatus == ConnectionStatus.ADAPTER_ONLY ||
                         uiState.connectionStatus == ConnectionStatus.CONNECTING ||
                         uiState.connectionStatus == ConnectionStatus.INITIALIZING)
+                val isAdapterOnlyCurrent = isCurrent && uiState.connectionStatus == ConnectionStatus.ADAPTER_ONLY
+                val currentAccent = if (isAdapterOnlyCurrent) MotoAmber else DiagCyan
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -524,11 +637,11 @@ fun ConnectScreen(
                         }
                         .testTag("bt_device_${device.address}"),
                     shape = RoundedCornerShape(16.dp),
-                    color = if (isCurrent) DiagCyan.copy(alpha = 0.12f) else ElevatedCard,
+                    color = if (isCurrent) currentAccent.copy(alpha = 0.12f) else ElevatedCard,
                     border = BorderStroke(
                         1.dp,
                         when {
-                            isCurrent -> DiagCyan
+                            isCurrent -> currentAccent
                             device.isLikelyObd -> DiagCyan.copy(alpha = 0.4f)
                             else -> HairlineBorder
                         },

@@ -122,6 +122,31 @@ object Elm327Parser {
         return hex.contains("4100") || hex.contains("410C") || hex.contains("4105") || hex.contains("4111") || hex.contains("410B")
     }
 
+    fun isValidKwpSessionResponse(raw: String): Boolean {
+        val hex = extractHexStream(raw, echoedCommand = null)
+        return findHeaderOnByteBoundary(hex, "5081") >= 0 ||
+            findHeaderOnByteBoundary(hex, "50C0") >= 0 ||
+            findHeaderOnByteBoundary(hex, "5001") >= 0 ||
+            findHeaderOnByteBoundary(hex, "5003") >= 0 ||
+            findHeaderOnByteBoundary(hex, "C1") >= 0 ||
+            findHeaderOnByteBoundary(hex, "5A") >= 0
+    }
+
+    fun isValidKwpDataResponse(raw: String): Boolean {
+        val hex = extractHexStream(raw, echoedCommand = null)
+        val idx = findHeaderOnByteBoundary(hex, "61")
+        return idx >= 0 && hex.length >= idx + 6
+    }
+
+    /**
+     * Extracts the 2-hex-digit ECU physical address from a KWP/ISO header (e.g. "8110F1" -> "10").
+     */
+    fun extractInitAddressByte(header: String?): String? {
+        if (header == null || header.length != 6) return null
+        val target = header.substring(2, 4).uppercase()
+        return if (target.all { it in '0'..'9' || it in 'A'..'F' }) target else null
+    }
+
     fun parsePidValue(param: TelemetryParam, raw: String): Float? {
         if (param == TelemetryParam.VOLTAGE) return parseVoltage(raw)
         val cleaned = cleanResponse(raw)

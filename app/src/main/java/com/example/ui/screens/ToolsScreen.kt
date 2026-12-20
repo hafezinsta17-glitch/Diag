@@ -24,13 +24,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Cable
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Troubleshoot
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,12 +57,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import com.example.data.ecu.ConnectorGuides
 import com.example.data.local.ScanLogEntity
 import com.example.model.VehicleCategory
@@ -89,6 +96,7 @@ fun ToolsScreen(
     uiState: DiagnosticUiState,
     scanLogs: List<ScanLogEntity>,
     onSendCommand: (String) -> Unit,
+    onRunDeepProbe: () -> Unit,
     onClearTerminal: () -> Unit,
     onDeleteLog: (Long) -> Unit,
     onClearAllLogs: () -> Unit,
@@ -139,6 +147,7 @@ fun ToolsScreen(
             ToolSubTab.TERMINAL -> TerminalPane(
                 uiState = uiState,
                 onSendCommand = onSendCommand,
+                onRunDeepProbe = onRunDeepProbe,
                 onClearTerminal = onClearTerminal,
                 modifier = Modifier.weight(1f),
             )
@@ -159,12 +168,22 @@ fun ToolsScreen(
 private fun TerminalPane(
     uiState: DiagnosticUiState,
     onSendCommand: (String) -> Unit,
+    onRunDeepProbe: () -> Unit,
     onClearTerminal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var commandInput by remember { mutableStateOf("") }
+    var copiedRecently by remember { mutableStateOf(false) }
+    val clipboardManager = LocalClipboardManager.current
     val listState = rememberLazyListState()
-    val quickCommands = listOf("ATZ", "ATI", "ATRV", "ATDP", "0100", "010C", "0105", "03", "07", "04")
+    val quickCommands = listOf("ATZ", "ATI", "ATRV", "ATDP", "0100", "010C", "0105", "03", "07", "04", "1081", "10C0", "2101", "1800FF00", "14FF00")
+
+    LaunchedEffect(copiedRecently) {
+        if (copiedRecently) {
+            delay(1800L)
+            copiedRecently = false
+        }
+    }
 
     LaunchedEffect(uiState.terminalLogs.size) {
         if (uiState.terminalLogs.isNotEmpty()) {
@@ -210,7 +229,7 @@ private fun TerminalPane(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -219,8 +238,72 @@ private fun TerminalPane(
                         style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary,
                     )
-                    IconButton(onClick = onClearTerminal) {
-                        Icon(Icons.Rounded.DeleteSweep, contentDescription = "پاک کردن کنسول", tint = TextMuted, modifier = Modifier.size(20.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AssistChip(
+                            onClick = onRunDeepProbe,
+                            enabled = !uiState.isSniffing,
+                            label = {
+                                Text(
+                                    text = if (uiState.isSniffing) "در حال اسکن..." else "اسکن عمیق",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MotoAmber,
+                                    maxLines = 1,
+                                )
+                            },
+                            leadingIcon = {
+                                if (uiState.isSniffing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MotoAmber,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Troubleshoot,
+                                        contentDescription = null,
+                                        tint = MotoAmber,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MotoAmber.copy(alpha = 0.12f),
+                            ),
+                            border = BorderStroke(1.dp, MotoAmber.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("terminal_deep_probe_button"),
+                        )
+                        IconButton(
+                            onClick = {
+                                if (uiState.terminalLogs.isNotEmpty()) {
+                                    val logText = uiState.terminalLogs.joinToString("\n") { entry ->
+                                        val dir = if (entry.isOutgoing) ">" else "<"
+                                        "${entry.timestamp} $dir ${entry.text}"
+                                    }
+                                    clipboardManager.setText(AnnotatedString(logText))
+                                    copiedRecently = true
+                                }
+                            },
+                            enabled = uiState.terminalLogs.isNotEmpty(),
+                            modifier = Modifier.testTag("terminal_copy_log_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (copiedRecently) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = "کپی گزارش کنسول",
+                                tint = if (copiedRecently) HealthyGreen else TextSecondary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = onClearTerminal,
+                            modifier = Modifier.testTag("terminal_clear_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = "پاک کردن کنسول",
+                                tint = TextMuted,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(color = HairlineBorder)

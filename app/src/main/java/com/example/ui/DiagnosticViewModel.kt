@@ -14,6 +14,7 @@ import com.example.model.BluetoothDeviceUi
 import com.example.model.ConnectionStatus
 import com.example.model.DtcBucket
 import com.example.model.DtcInfo
+import com.example.model.EcuDataMode
 import com.example.model.EcuProfile
 import com.example.model.LiveSamplePoint
 import com.example.model.MainDestination
@@ -42,6 +43,7 @@ data class DiagnosticUiState(
     val selectedCategory: VehicleCategory = VehicleCategory.CAR,
     val selectedEcu: EcuProfile = IranianEcuCatalog.findById("bosch_me17"),
     val connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
+    val dataMode: EcuDataMode = EcuDataMode.NONE,
     val statusMessage: String = "آماده اتصال به آداپتور ELM327",
     val activeProtocolLabel: String = "CAN 11-bit / 500 kbps",
     val connectedDevice: BluetoothDeviceUi? = null,
@@ -50,6 +52,7 @@ data class DiagnosticUiState(
     val isBluetoothEnabled: Boolean = false,
     val pairedDevices: List<BluetoothDeviceUi> = emptyList(),
     val isPolling: Boolean = false,
+    val isSniffing: Boolean = false,
     val isScanningDtc: Boolean = false,
     val isClearingDtc: Boolean = false,
     val liveValues: Map<TelemetryParam, Float> = emptyMap(),
@@ -89,6 +92,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
     private val pidFailCounts: MutableMap<TelemetryParam, Int> = mutableMapOf()
     private val unsupportedParams: MutableSet<TelemetryParam> = mutableSetOf()
     private var isActiveKwpMode: Boolean = false
+    private var activeKwpReadCommands: List<String> = emptyList()
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
@@ -175,12 +179,14 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
 
-        // If really connected, re-probe with new ECU's protocols & headers
-        if (_uiState.value.connectionStatus == ConnectionStatus.CONNECTED) {
+        // If really connected (or adapter-only), re-probe with new ECU's protocols & headers
+        val currStatus = _uiState.value.connectionStatus
+        if (currStatus == ConnectionStatus.CONNECTED || currStatus == ConnectionStatus.ADAPTER_ONLY) {
             viewModelScope.launch {
                 val wasPolling = _uiState.value.isPolling
                 stopPolling()
                 supportedPidHexes = emptySet()
+                activeKwpReadCommands = emptyList()
                 pidFailCounts.clear()
                 unsupportedParams.clear()
                 _uiState.update {
@@ -201,17 +207,21 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                 )
                 res.onSuccess { init ->
                     supportedPidHexes = init.supportedPids
+                    activeKwpReadCommands = init.workingKwpReadCommands
                     isActiveKwpMode = init.lockedProtocol == com.example.model.EcuProtocol.KWP_FAST ||
                         init.lockedProtocol == com.example.model.EcuProtocol.KWP_5BAUD ||
                         ecu.useKwpDtcFallback
+                    val nextStatus = if (init.ecuResponded) ConnectionStatus.CONNECTED else ConnectionStatus.ADAPTER_ONLY
                     val msg = when {
+                        init.dataMode == EcuDataMode.KWP_SESSION -> "نشست KWP2000 باز شد (${ecu.shortLabel}) — خروجی 21xx/18xx در ترمینال"
                         init.ecuResponded -> "متصل به ${ecu.shortLabel} (${init.protocolLabel})"
                         init.isCloneV21 -> "پاسخ از ${ecu.shortLabel} دریافت نشد — آداپتور v2.1 شناسایی شد (پیشنهاد: ELM327 v1.5)"
-                        else -> "آداپتور متصل است ولی ${ecu.shortLabel} پاسخ نداد (سوئیچ باز و سوکت بررسی شود)"
+                        else -> "آداپتور متصل است ولی ${ecu.shortLabel} داده‌ای ارسال نکرد"
                     }
                     _uiState.update {
                         it.copy(
-                            connectionStatus = ConnectionStatus.CONNECTED,
+                            connectionStatus = nextStatus,
+                            dataMode = init.dataMode,
                             activeProtocolLabel = init.protocolLabel,
                             statusMessage = msg,
                             snackbarMessage = if (init.ecuResponded) "ارتباط با ${ecu.shortLabel} برقرار شد" else msg,
@@ -222,6 +232,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                     _uiState.update {
                         it.copy(
                             connectionStatus = ConnectionStatus.ERROR,
+                            dataMode = EcuDataMode.NONE,
                             statusMessage = err.message ?: "خطا در تنظیم پروتکل",
                         )
                     }
@@ -233,12 +244,14 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
     fun connectToDevice(device: BluetoothDeviceUi) {
         stopPolling()
         supportedPidHexes = emptySet()
+        activeKwpReadCommands = emptyList()
         pidFailCounts.clear()
         unsupportedParams.clear()
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     connectionStatus = ConnectionStatus.CONNECTING,
+                    dataMode = EcuDataMode.NONE,
                     connectedDevice = device,
                     statusMessage = "در حال اتصال به ${device.name}...",
                     dtcList = emptyList(),
@@ -281,40 +294,75 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
 
             initRes.onSuccess { init ->
                 supportedPidHexes = init.supportedPids
+                activeKwpReadCommands = init.workingKwpReadCommands
                 isActiveKwpMode = init.lockedProtocol == com.example.model.EcuProtocol.KWP_FAST ||
                     init.lockedProtocol == com.example.model.EcuProtocol.KWP_5BAUD ||
                     targetEcu.useKwpDtcFallback
+                val nextStatus = if (init.ecuResponded) ConnectionStatus.CONNECTED else ConnectionStatus.ADAPTER_ONLY
                 val statusMsg = when {
+                    init.dataMode == EcuDataMode.KWP_SESSION -> "نشست KWP2000 باز شد (${targetEcu.shortLabel}) — این ایسیو ممکن است به جای Mode 01 از 21xx/18xx استفاده کند."
                     init.ecuResponded -> "متصل به ${device.name} · ${targetEcu.shortLabel}"
                     init.isCloneV21 -> "پاسخی از ایسیو دریافت نشد — آداپتور شما v2.1 است؛ برای ${targetEcu.shortLabel} نسخه v1.5 لازم است."
-                    else -> "آداپتور متصل شد اما ایسیو پاسخ نداد — سوئیچ را باز کنید و ترمینال را بررسی نمایید."
+                    else -> "آداپتور متصل شد اما هیچ داده‌ای از ایسیو دریافت نشد — روی «تست عمیق پروتکل» بزنید."
                 }
                 if (!init.ecuResponded) {
                     addTerminalLog(
                         false,
-                        "راهنما: ایسیو پاسخ نداد. ۱) سوئیچ کاملاً باز باشد. ۲) نسخه آداپتور: ${init.elmVersion}. ۳) در ترمینال دستور 0100 یا 010C را تست کنید.",
+                        "راهنما: آداپتور متصل است ولی ایسیو پاسخ نداد. نسخه: ${init.elmVersion}. دکمه «تست عمیق» را بزنید تا تمام پروتکل‌های KWP/CAN بررسی شوند.",
                         true,
                     )
                 }
                 _uiState.update {
                     it.copy(
-                        connectionStatus = ConnectionStatus.CONNECTED,
+                        connectionStatus = nextStatus,
+                        dataMode = init.dataMode,
                         activeProtocolLabel = init.protocolLabel,
                         statusMessage = statusMsg,
                         snackbarMessage = if (init.ecuResponded) "ارتباط با ایسیو ${targetEcu.shortLabel} برقرار شد" else statusMsg,
                     )
                 }
-                startPolling()
+                if (init.ecuResponded) startPolling()
             }.onFailure { err ->
                 bluetoothManager.disconnect()
                 _uiState.update {
                     it.copy(
                         connectionStatus = ConnectionStatus.ERROR,
+                        dataMode = EcuDataMode.NONE,
                         connectedDevice = null,
                         statusMessage = err.message ?: "خطا در مقداردهی اولیه ELM327",
                     )
                 }
             }
+        }
+    }
+
+    fun runDeepDiagnosticSniffer() {
+        val status = _uiState.value.connectionStatus
+        if (status != ConnectionStatus.CONNECTED && status != ConnectionStatus.ADAPTER_ONLY) {
+            showMessage("ابتدا به آداپتور بلوتوث ELM327 متصل شوید.")
+            return
+        }
+        viewModelScope.launch {
+            val wasPolling = _uiState.value.isPolling
+            stopPolling()
+            _uiState.update {
+                it.copy(
+                    isSniffing = true,
+                    currentTab = MainDestination.TOOLS,
+                    statusMessage = "در حال اسکن عمیق پروتکل‌ها و هدرهای ${_uiState.value.selectedEcu.shortLabel}...",
+                )
+            }
+            val resultText = bluetoothManager.runDeepDiagnosticSniffer(_uiState.value.selectedEcu) { out, txt, err ->
+                addTerminalLog(out, txt, err)
+            }
+            _uiState.update {
+                it.copy(
+                    isSniffing = false,
+                    statusMessage = if (resultText.contains("پاسخ معتبر")) "اسکن عمیق کامل شد — گزارش در ترمینال" else "اسکن عمیق کامل شد",
+                    snackbarMessage = "اسکن عمیق به پایان رسید؛ نتیجه در ترمینال ثبت شد.",
+                )
+            }
+            if (wasPolling) startPolling()
         }
     }
 
@@ -327,12 +375,14 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                 stopPolling()
                 bluetoothManager.disconnect()
                 simTick = 0
+                activeKwpReadCommands = emptyList()
                 val isMoto = _uiState.value.selectedCategory == VehicleCategory.MOTORCYCLE
                 val demoDtcs = PersianDtcDictionary.demoFaultsForCategory(isMoto)
                 addTerminalLog(false, "[حالت نمایشی] داده‌های شبیه‌سازی‌شده برای بررسی رابط و نمودارها فعال شد.")
                 _uiState.update {
                     it.copy(
                         connectionStatus = ConnectionStatus.DEMO,
+                        dataMode = EcuDataMode.NONE,
                         connectedDevice = null,
                         statusMessage = "حالت نمایشی فعال است (داده شبیه‌سازی‌شده)",
                         activeProtocolLabel = it.selectedEcu.protocol.labelFa,
@@ -349,12 +399,14 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
 
     fun disconnect() {
         stopPolling()
+        activeKwpReadCommands = emptyList()
         viewModelScope.launch {
             bluetoothManager.disconnect()
             addTerminalLog(false, "اتصال قطع شد.")
             _uiState.update {
                 it.copy(
                     connectionStatus = ConnectionStatus.DISCONNECTED,
+                    dataMode = EcuDataMode.NONE,
                     connectedDevice = null,
                     isPolling = false,
                     statusMessage = "اتصال قطع شد",
@@ -391,6 +443,28 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                 var cycle = 0
                 while (isActive && _uiState.value.connectionStatus == ConnectionStatus.CONNECTED) {
                     val currentValues = _uiState.value.liveValues.toMutableMap()
+
+                    // Keep KWP2000 session alive manually with TesterPresent (3E) instead of buggy clone ATWM
+                    if (_uiState.value.dataMode == EcuDataMode.KWP_SESSION) {
+                        bluetoothManager.sendRawCommand("3E", timeoutMs = 1200L)
+                        activeKwpReadCommands.forEach { kCmd ->
+                            bluetoothManager.sendRawCommand(kCmd, timeoutMs = 1600L).onSuccess { raw ->
+                                val cleaned = Elm327Parser.cleanResponse(raw)
+                                if (cycle == 0) addTerminalLog(false, "$kCmd -> $cleaned")
+                            }
+                        }
+                        // Also keep battery voltage updated from ELM327 hardware
+                        bluetoothManager.sendRawCommand("ATRV", timeoutMs = 1200L).onSuccess { raw ->
+                            Elm327Parser.parseVoltage(raw)?.let { v ->
+                                currentValues[TelemetryParam.VOLTAGE] = v
+                            }
+                        }
+                        appendTelemetrySample(currentValues)
+                        cycle++
+                        delay(1200L)
+                        continue
+                    }
+
                     val candidateBatch = if (cycle % 3 == 0) {
                         allParams
                     } else {
@@ -418,7 +492,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
 
                     for (param in batch) {
                         if (!isActive) break
-                        val res = bluetoothManager.sendRawCommand(param.pidCommand, timeoutMs = 1500L)
+                        val res = bluetoothManager.sendRawCommand(param.pidCommand, timeoutMs = 1600L)
                         res.onSuccess { raw ->
                             val parsed = Elm327Parser.parsePidValue(param, raw)
                             if (parsed != null) {
@@ -445,6 +519,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                             _uiState.update {
                                 it.copy(
                                     connectionStatus = ConnectionStatus.ERROR,
+                                    dataMode = EcuDataMode.NONE,
                                     isPolling = false,
                                     statusMessage = err.message ?: "قطع ارتباط با آداپتور",
                                 )
@@ -575,7 +650,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        if (status != ConnectionStatus.CONNECTED) {
+        if (status != ConnectionStatus.CONNECTED && status != ConnectionStatus.ADAPTER_ONLY) {
             showMessage("ابتدا به آداپتور ELM327 متصل شوید.")
             return
         }
@@ -654,7 +729,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        if (status != ConnectionStatus.CONNECTED) {
+        if (status != ConnectionStatus.CONNECTED && status != ConnectionStatus.ADAPTER_ONLY) {
             showMessage("ابتدا به آداپتور ELM327 متصل شوید.")
             return
         }
@@ -740,7 +815,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        if (status != ConnectionStatus.CONNECTED) {
+        if (status != ConnectionStatus.CONNECTED && status != ConnectionStatus.ADAPTER_ONLY) {
             addTerminalLog(true, trimmed)
             addTerminalLog(false, "ابتدا به آداپتور بلوتوث ELM327 متصل شوید.", true)
             return

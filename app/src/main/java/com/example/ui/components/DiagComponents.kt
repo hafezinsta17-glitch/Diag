@@ -173,7 +173,7 @@ fun ConnectionStatusPill(
 ) {
     val dotColor = when (status) {
         ConnectionStatus.CONNECTED -> HealthyGreen
-        ConnectionStatus.DEMO -> MotoAmber
+        ConnectionStatus.DEMO, ConnectionStatus.ADAPTER_ONLY -> MotoAmber
         ConnectionStatus.CONNECTING, ConnectionStatus.INITIALIZING -> DiagCyan
         ConnectionStatus.ERROR -> FaultRed
         ConnectionStatus.DISCONNECTED -> TextMuted

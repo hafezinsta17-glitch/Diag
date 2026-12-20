@@ -88,12 +88,34 @@ class Elm327ParserTest {
     }
 
     @Test
+    fun parseKwpSessionAndDataAndInitAddress() {
+        assertEquals("10", Elm327Parser.extractInitAddressByte("8110F1"))
+        assertEquals("11", Elm327Parser.extractInitAddressByte("8011F1"))
+        assertEquals("33", Elm327Parser.extractInitAddressByte("C133F1"))
+        assertEquals(null, Elm327Parser.extractInitAddressByte("7E0"))
+
+        assertTrue(Elm327Parser.isValidKwpSessionResponse("50 81"))
+        assertTrue(Elm327Parser.isValidKwpSessionResponse("50 C0"))
+        assertTrue(Elm327Parser.isValidKwpSessionResponse("5A 80 01 02"))
+        assertTrue(Elm327Parser.isValidKwpSessionResponse("C1 EF 8F"))
+        assertFalse(Elm327Parser.isValidKwpSessionResponse("7F 10 12"))
+        assertFalse(Elm327Parser.isValidKwpSessionResponse("NO DATA"))
+
+        assertTrue(Elm327Parser.isValidKwpDataResponse("61 01 0D 20"))
+        assertFalse(Elm327Parser.isValidKwpDataResponse("61 01"))
+        assertFalse(Elm327Parser.isValidKwpDataResponse("7F 21 12"))
+    }
+
+    @Test
     fun allIranianEcus_haveValidHeadersAndNoReversedInitCommands() {
         val hexRegex = Regex("^[0-9A-F]{3}$|^[0-9A-F]{6}$")
         val ssat = IranianEcuCatalog.findById("ssat_ecu")
         assertEquals(EcuProtocol.KWP_FAST, ssat.protocol)
         assertTrue(ssat.fallbackProtocols.contains(EcuProtocol.CAN_11_500))
         assertTrue(ssat.useKwpDtcFallback)
+        assertEquals(null, ssat.wakeupCommand)
+        assertTrue(ssat.headerCandidates.contains("8112F1"))
+        assertTrue(ssat.headerCandidates.contains("8010F1"))
 
         IranianEcuCatalog.allEcus.forEach { ecu ->
             assertFalse("ECU ${ecu.id} must not put ATSP after ATSH in initCommands", ecu.initCommands.any { it.startsWith("ATSP") })

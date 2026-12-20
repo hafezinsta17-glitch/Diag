@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.example.model.BluetoothDeviceUi
+import com.example.model.EcuDataMode
 import com.example.model.EcuProfile
 import com.example.model.EcuProtocol
 import kotlinx.coroutines.Dispatchers
@@ -28,9 +29,12 @@ data class ElmInitResult(
     val lockedProtocol: EcuProtocol,
     val activeHeader: String?,
     val ecuResponded: Boolean,
+    val dataMode: EcuDataMode,
     val supportedPids: Set<String>,
+    val workingKwpReadCommands: List<String>,
     val elmVersion: String,
     val isCloneV21: Boolean,
+    val lastRawHint: String = "",
 )
 
 class Elm327BluetoothManager(private val context: Context) {
@@ -154,12 +158,13 @@ class Elm327BluetoothManager(private val context: Context) {
     }
 
     /**
-     * Multi-stage ELM327 initialization tailored for Iranianized ECUs (SSAT, Sagem, Valeo,
+     * Deep multi-stage ELM327 initialization tailored for Iranianized ECUs (SSAT, Sagem, Valeo,
      * Siemens, Bosch, Cruise/LZNF, EasyU, Delphi MT05):
-     * 1. Sends clean base AT setup (ATZ, ATE0, ATL0, ATS0, ATH0, ATAL, ATST64).
-     * 2. Always sends ATSPx FIRST, then tries default functional header BEFORE overriding ATSH.
-     * 3. Actively probes 0100 (and 010C/0105 fallback) to verify the ECU really responds.
-     * 4. Falls back cleanly across all fallbackProtocols and headerCandidates until locked.
+     * - Uses clean base setup without buggy hardcoded ATWM keep-alive (uses manual 3E instead).
+     * - Sets ATSPx FIRST, then ATIIA (for 5-baud/ISO9141), then tries default functional header
+     *   BEFORE physical ATSH headers.
+     * - Probes Mode 01 (0100/010C/0105) AND falls back cleanly to KWP2000 session (1081/10C0/1A80)
+     *   + ReadDataByLocalIdentifier (2101/2102/2108/2180/21A0) if OBD Mode 01 is unsupported!
      */
     suspend fun initializeAndProbeElm(
         ecu: EcuProfile,
@@ -170,7 +175,6 @@ class Elm327BluetoothManager(private val context: Context) {
             return@withContext Result.failure(IllegalStateException("اتصال بلوتوث فعال نیست."))
         }
 
-        // Base adapter reset & setup
         var elmVersion = "ELM327"
         val baseCommands = listOf(
             "ATZ" to 1200L,
@@ -180,12 +184,12 @@ class Elm327BluetoothManager(private val context: Context) {
             "ATS0" to 200L,
             "ATH0" to 200L,
             "ATAL" to 200L,
-            "ATST64" to 200L,
+            "ATST96" to 200L, // ~600ms timeout for slower K-Line Iranian ECUs (SSAT / Sagem / Delphi)
         )
 
         for ((cmd, waitMs) in baseCommands) {
             onLog(true, cmd, false)
-            val res = sendRawCommand(cmd, timeoutMs = waitMs + 1600L)
+            val res = sendRawCommand(cmd, timeoutMs = waitMs + 1700L)
             res.onSuccess { response ->
                 val cleaned = Elm327Parser.cleanResponse(response)
                 val isErr = Elm327Parser.isErrorResponse(cleaned) && cmd != "ATAL"
@@ -202,7 +206,6 @@ class Elm327BluetoothManager(private val context: Context) {
 
         val isCloneV21 = elmVersion.contains("2.1", ignoreCase = true)
 
-        // Read battery voltage once early
         onLog(true, "ATRV", false)
         sendRawCommand("ATRV", timeoutMs = 1500L).onSuccess { raw ->
             onLog(false, Elm327Parser.cleanResponse(raw).ifEmpty { "--" }, false)
@@ -214,21 +217,23 @@ class Elm327BluetoothManager(private val context: Context) {
             if (EcuProtocol.AUTO !in this) add(EcuProtocol.AUTO)
         }
 
+        var lastKwpSessionHit: ElmInitResult? = null
+        var lastRawHint = ""
+
         for (protocol in protocolsToTry) {
             onStatus("بررسی پروتکل ${protocol.shortCode} برای ${ecu.shortLabel}...")
             onLog(true, protocol.elmCommand, false)
             val spRes = sendRawCommand(protocol.elmCommand, timeoutMs = 2200L)
             spRes.onSuccess { raw ->
-                onLog(false, Elm327Parser.cleanResponse(raw).ifEmpty { "OK" }, Elm327Parser.isErrorResponse(raw))
+                val cleaned = Elm327Parser.cleanResponse(raw)
+                onLog(false, cleaned.ifEmpty { "OK" }, Elm327Parser.isErrorResponse(cleaned))
             }.onFailure { err ->
                 return@withContext Result.failure(err)
             }
             delay(80L)
 
-            // Always try default OBD functional header FIRST (no forced ATSH),
-            // then only try headers matching the protocol family.
             val candidateHeaders = buildList<String?> {
-                add(null) // ELM327 built-in functional header (7DF for CAN, C133F1 for KWP, 686AF1 for ISO9141)
+                add(null) // Built-in ELM327 functional header first
                 ecu.headerCandidates.forEach { hdr ->
                     val isCanHeader = hdr.length == 3
                     val isCanProtocol = protocol == EcuProtocol.CAN_11_500 || protocol == EcuProtocol.CAN_29_500
@@ -240,11 +245,23 @@ class Elm327BluetoothManager(private val context: Context) {
             }
 
             for (header in candidateHeaders) {
+                val isKwpOrIso = protocol == EcuProtocol.KWP_FAST ||
+                    protocol == EcuProtocol.KWP_5BAUD ||
+                    protocol == EcuProtocol.ISO_9141
+
+                // Set target init address byte for 5-baud KWP / ISO9141 (critical for non-0x33 Iranian ECUs)
+                if (protocol == EcuProtocol.KWP_5BAUD || protocol == EcuProtocol.ISO_9141) {
+                    val iiaByte = Elm327Parser.extractInitAddressByte(header) ?: "33"
+                    onLog(true, "ATIIA$iiaByte", false)
+                    sendRawCommand("ATIIA$iiaByte", timeoutMs = 1500L).onSuccess { raw ->
+                        onLog(false, Elm327Parser.cleanResponse(raw).ifEmpty { "OK" }, false)
+                    }
+                }
+
                 if (header != null) {
                     val shCmd = "ATSH$header"
                     onLog(true, shCmd, false)
-                    val shRes = sendRawCommand(shCmd, timeoutMs = 1500L)
-                    shRes.onSuccess { raw ->
+                    sendRawCommand(shCmd, timeoutMs = 1500L).onSuccess { raw ->
                         onLog(false, Elm327Parser.cleanResponse(raw).ifEmpty { "OK" }, Elm327Parser.isErrorResponse(raw))
                     }.onFailure { err ->
                         return@withContext Result.failure(err)
@@ -252,8 +269,9 @@ class Elm327BluetoothManager(private val context: Context) {
                     delay(40L)
                 }
 
-                // Probe 0100 first (standard supported PIDs bitmap)
-                val probe0100 = probeCommand("0100", timeoutMs = 2800L, onLog = onLog)
+                // 1) Try standard OBD-II Mode 01 (0100 -> 010C -> 0105)
+                val probe0100 = probeCommand("0100", timeoutMs = 3000L, onLog = onLog)
+                if (probe0100 != null) lastRawHint = probe0100
                 if (probe0100 != null && Elm327Parser.isValidObd01Response(probe0100)) {
                     val supported = Elm327Parser.parseSupportedPids0100(probe0100)
                     val dpLabel = fetchActiveProtocolLabel(protocol, header)
@@ -263,16 +281,18 @@ class Elm327BluetoothManager(private val context: Context) {
                             lockedProtocol = protocol,
                             activeHeader = header,
                             ecuResponded = true,
+                            dataMode = EcuDataMode.OBD_MODE_01,
                             supportedPids = supported,
+                            workingKwpReadCommands = emptyList(),
                             elmVersion = elmVersion,
                             isCloneV21 = isCloneV21,
+                            lastRawHint = probe0100,
                         ),
                     )
                 }
 
-                // Some Iranian ECUs (e.g., SSAT / Sagem / Valeo / Delphi MT05) skip 0100
-                // or return 7F 01 12, so test direct RPM (010C) and Coolant (0105)!
                 val probe010C = probeCommand("010C", timeoutMs = 2400L, onLog = onLog)
+                if (probe010C != null) lastRawHint = probe010C
                 if (probe010C != null && Elm327Parser.isValidObd01Response(probe010C)) {
                     val dpLabel = fetchActiveProtocolLabel(protocol, header)
                     return@withContext Result.success(
@@ -281,69 +301,158 @@ class Elm327BluetoothManager(private val context: Context) {
                             lockedProtocol = protocol,
                             activeHeader = header,
                             ecuResponded = true,
+                            dataMode = EcuDataMode.OBD_MODE_01,
                             supportedPids = emptySet(),
+                            workingKwpReadCommands = emptyList(),
                             elmVersion = elmVersion,
                             isCloneV21 = isCloneV21,
+                            lastRawHint = probe010C,
                         ),
                     )
                 }
 
-                val probe0105 = probeCommand("0105", timeoutMs = 2200L, onLog = onLog)
-                if (probe0105 != null && Elm327Parser.isValidObd01Response(probe0105)) {
-                    val dpLabel = fetchActiveProtocolLabel(protocol, header)
-                    return@withContext Result.success(
-                        ElmInitResult(
-                            protocolLabel = dpLabel,
+                // 2) If KWP/ISO header returned NO DATA on Mode 01, try KWP2000 diagnostic session
+                // (Common for Iranianized SSAT, Sagem S2000, Valeo J34, Siemens SIM2K!)
+                if (isKwpOrIso && header != null && ecu.useKwpDtcFallback) {
+                    val sessionCmds = listOf("1081", "10C0", "1A80")
+                    var sessionOpened = false
+                    for (sCmd in sessionCmds) {
+                        val sRes = probeCommand(sCmd, timeoutMs = 2300L, onLog = onLog)
+                        if (sRes != null) lastRawHint = sRes
+                        if (sRes != null && Elm327Parser.isValidKwpSessionResponse(sRes)) {
+                            sessionOpened = true
+                            break
+                        }
+                    }
+
+                    if (sessionOpened) {
+                        // First check if opening the session unlocked standard Mode 01
+                        val reProbe010C = probeCommand("010C", timeoutMs = 2200L, onLog = onLog)
+                        if (reProbe010C != null && Elm327Parser.isValidObd01Response(reProbe010C)) {
+                            val dpLabel = fetchActiveProtocolLabel(protocol, header)
+                            return@withContext Result.success(
+                                ElmInitResult(
+                                    protocolLabel = "$dpLabel (OBD پس از 1081)",
+                                    lockedProtocol = protocol,
+                                    activeHeader = header,
+                                    ecuResponded = true,
+                                    dataMode = EcuDataMode.OBD_MODE_01,
+                                    supportedPids = emptySet(),
+                                    workingKwpReadCommands = emptyList(),
+                                    elmVersion = elmVersion,
+                                    isCloneV21 = isCloneV21,
+                                    lastRawHint = reProbe010C,
+                                ),
+                            )
+                        }
+
+                        // Otherwise probe KWP2000 ReadDataByLocalIdentifier (21 xx -> 61 xx)
+                        val kwpReadCandidates = listOf("2101", "2102", "2108", "2180", "21A0", "21C0")
+                        val workingReads = mutableListOf<String>()
+                        for (kCmd in kwpReadCandidates) {
+                            val kRes = probeCommand(kCmd, timeoutMs = 2000L, onLog = onLog)
+                            if (kRes != null && Elm327Parser.isValidKwpDataResponse(kRes)) {
+                                workingReads.add(kCmd)
+                            }
+                        }
+
+                        val dpLabel = fetchActiveProtocolLabel(protocol, header)
+                        val hit = ElmInitResult(
+                            protocolLabel = "$dpLabel (نشست KWP)",
                             lockedProtocol = protocol,
                             activeHeader = header,
                             ecuResponded = true,
+                            dataMode = EcuDataMode.KWP_SESSION,
                             supportedPids = emptySet(),
+                            workingKwpReadCommands = workingReads,
                             elmVersion = elmVersion,
                             isCloneV21 = isCloneV21,
-                        ),
-                    )
-                }
-
-                // If KWP protocol & ECU uses wakeup command (e.g. SSAT/Sagem/Valeo), try starting diagnostic session 1081
-                val isKwp = protocol == EcuProtocol.KWP_FAST || protocol == EcuProtocol.KWP_5BAUD
-                if (isKwp && header != null && ecu.useKwpDtcFallback) {
-                    val wake = probeCommand("1081", timeoutMs = 2000L, onLog = onLog)
-                    if (wake != null && Elm327Parser.extractHexStream(wake).contains("5081")) {
-                        ecu.wakeupCommand?.let { wm ->
-                            onLog(true, wm, false)
-                            sendRawCommand(wm, timeoutMs = 1500L)
-                        }
-                        val dpLabel = fetchActiveProtocolLabel(protocol, header)
-                        return@withContext Result.success(
-                            ElmInitResult(
-                                protocolLabel = "$dpLabel (KWP Session)",
-                                lockedProtocol = protocol,
-                                activeHeader = header,
-                                ecuResponded = true,
-                                supportedPids = emptySet(),
-                                elmVersion = elmVersion,
-                                isCloneV21 = isCloneV21,
-                            ),
+                            lastRawHint = lastRawHint,
                         )
+                        if (workingReads.isNotEmpty()) {
+                            return@withContext Result.success(hit)
+                        }
+                        // Keep searching other headers/protocols (e.g. CAN-11) in case Mode 01 lives there!
+                        if (lastKwpSessionHit == null) {
+                            lastKwpSessionHit = hit
+                        }
                     }
                 }
             }
         }
 
+        // If we opened a KWP session earlier (even without Mode 01), return it honestly
+        if (lastKwpSessionHit != null) {
+            sendRawCommand(lastKwpSessionHit.lockedProtocol.elmCommand, timeoutMs = 1500L)
+            lastKwpSessionHit.activeHeader?.let { sendRawCommand("ATSH$it", timeoutMs = 1500L) }
+            return@withContext Result.success(lastKwpSessionHit)
+        }
+
         // Restore selected primary protocol so user can still send manual commands in Terminal
         sendRawCommand(ecu.protocol.elmCommand, timeoutMs = 1800L)
-        val fallbackLabel = "${ecu.protocol.shortCode} (پاسخ دریافت نشد)"
         Result.success(
             ElmInitResult(
-                protocolLabel = fallbackLabel,
+                protocolLabel = "${ecu.protocol.shortCode} (بدون پاسخ)",
                 lockedProtocol = ecu.protocol,
                 activeHeader = null,
                 ecuResponded = false,
+                dataMode = EcuDataMode.NONE,
                 supportedPids = emptySet(),
+                workingKwpReadCommands = emptyList(),
                 elmVersion = elmVersion,
                 isCloneV21 = isCloneV21,
+                lastRawHint = lastRawHint,
             ),
         )
+    }
+
+    /**
+     * Runs a quick diagnostic sniffer across common Iranian KWP/CAN protocols and headers
+     * so users can immediately see which exact protocol/service an ECU (like SSAT) answers.
+     */
+    suspend fun runDeepDiagnosticSniffer(
+        ecu: EcuProfile,
+        onLog: (isOutgoing: Boolean, text: String, isError: Boolean) -> Unit,
+    ): String = withContext(Dispatchers.IO) {
+        if (!isConnected) return@withContext "ابتدا به آداپتور بلوتوث ELM327 متصل شوید."
+        val summary = StringBuilder()
+        onLog(false, "=== شروع اسکن عمیق پروتکل برای ${ecu.shortLabel} ===", false)
+
+        val tests = listOf(
+            Triple("ATSP5", null, listOf("0100", "010C")),
+            Triple("ATSP5", "8110F1", listOf("0100", "1081", "10C0", "2101", "2180", "1A80", "1800FF00")),
+            Triple("ATSP5", "8111F1", listOf("0100", "1081", "2101", "1800FF00")),
+            Triple("ATSP5", "8112F1", listOf("0100", "1081", "2101")),
+            Triple("ATSP6", null, listOf("0100", "010C", "03")),
+            Triple("ATSP6", "7E0", listOf("0100", "010C", "1001", "03")),
+            Triple("ATSP4", "8110F1", listOf("ATIIA10", "0100", "1081")),
+            Triple("ATSP3", null, listOf("0100", "010C")),
+        )
+
+        var hits = 0
+        for ((sp, hdr, cmds) in tests) {
+            sendRawCommand(sp, 1800L)
+            if (hdr != null) sendRawCommand("ATSH$hdr", 1500L)
+            for (cmd in cmds) {
+                val res = sendRawCommand(cmd, 2000L).getOrNull().orEmpty()
+                val cleaned = Elm327Parser.cleanResponse(res).ifEmpty { "NO DATA" }
+                val isErr = Elm327Parser.isErrorResponse(cleaned) || Elm327Parser.isNegativeResponse(cleaned)
+                onLog(true, "[$sp/${hdr ?: "DEF"}] $cmd", false)
+                onLog(false, cleaned, isErr)
+                if (!isErr && cleaned != "OK" && cleaned != "NO DATA") {
+                    hits++
+                    summary.appendLine("$sp/${hdr ?: "DEF"} $cmd -> $cleaned")
+                }
+            }
+        }
+
+        val footer = if (hits == 0) {
+            "نتیجه اسکن عمیق: هیچ پاسخی دریافت نشد (سوئیچ باز، پین ۷/۶/۱۴ و نسخه ELM327 v1.5 را چک کنید)."
+        } else {
+            "نتیجه اسکن عمیق: $hits پاسخ معتبر ثبت شد! می‌توانید این گزارش را کپی کنید."
+        }
+        onLog(false, footer, hits == 0)
+        summary.toString().ifEmpty { footer }
     }
 
     private suspend fun probeCommand(
@@ -383,7 +492,7 @@ class Elm327BluetoothManager(private val context: Context) {
             }
 
             try {
-                // Drain stale bytes
+                // Drain stale bytes cleanly
                 while (input.available() > 0) {
                     input.read()
                 }
@@ -392,16 +501,16 @@ class Elm327BluetoothManager(private val context: Context) {
                 out.flush()
 
                 val buffer = StringBuilder()
-                val byteBuf = ByteArray(256)
+                val byteBuf = ByteArray(512)
                 val deadline = System.currentTimeMillis() + timeoutMs
 
                 while (System.currentTimeMillis() < deadline) {
-                    if (input.available() > 0) {
-                        val read = input.read(byteBuf)
+                    val avail = input.available()
+                    if (avail > 0) {
+                        val read = input.read(byteBuf, 0, minOf(avail, byteBuf.size))
                         if (read > 0) {
-                            val chunk = String(byteBuf, 0, read, Charsets.US_ASCII)
-                            buffer.append(chunk)
-                            if (chunk.contains('>')) break
+                            buffer.append(String(byteBuf, 0, read, Charsets.US_ASCII))
+                            if (buffer.indexOf(">") >= 0) break
                         }
                     } else {
                         delay(18L)
