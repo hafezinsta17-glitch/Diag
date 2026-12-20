@@ -85,6 +85,10 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
     private var pollingJob: Job? = null
     private var terminalCounter = 1L
     private var simTick = 0
+    private var supportedPidHexes: Set<String> = emptySet()
+    private val pidFailCounts: MutableMap<TelemetryParam, Int> = mutableMapOf()
+    private val unsupportedParams: MutableSet<TelemetryParam> = mutableSetOf()
+    private var isActiveKwpMode: Boolean = false
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
@@ -171,24 +175,49 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
 
-        // If really connected, apply new protocol/header live
+        // If really connected, re-probe with new ECU's protocols & headers
         if (_uiState.value.connectionStatus == ConnectionStatus.CONNECTED) {
             viewModelScope.launch {
                 val wasPolling = _uiState.value.isPolling
                 stopPolling()
-                _uiState.update { it.copy(connectionStatus = ConnectionStatus.INITIALIZING, statusMessage = "تنظیم پروتکل ${ecu.protocol.shortCode}...") }
-                val res = bluetoothManager.initializeElm(ecu) { out, txt, err ->
-                    addTerminalLog(out, txt, err)
+                supportedPidHexes = emptySet()
+                pidFailCounts.clear()
+                unsupportedParams.clear()
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = ConnectionStatus.INITIALIZING,
+                        statusMessage = "جستجوی پروتکل مناسب برای ${ecu.shortLabel}...",
+                        liveValues = emptyMap(),
+                    )
                 }
-                res.onSuccess { protocol ->
+                val res = bluetoothManager.initializeAndProbeElm(
+                    ecu = ecu,
+                    onStatus = { statusText ->
+                        _uiState.update { it.copy(statusMessage = statusText) }
+                    },
+                    onLog = { out, txt, err ->
+                        addTerminalLog(out, txt, err)
+                    },
+                )
+                res.onSuccess { init ->
+                    supportedPidHexes = init.supportedPids
+                    isActiveKwpMode = init.lockedProtocol == com.example.model.EcuProtocol.KWP_FAST ||
+                        init.lockedProtocol == com.example.model.EcuProtocol.KWP_5BAUD ||
+                        ecu.useKwpDtcFallback
+                    val msg = when {
+                        init.ecuResponded -> "متصل به ${ecu.shortLabel} (${init.protocolLabel})"
+                        init.isCloneV21 -> "پاسخ از ${ecu.shortLabel} دریافت نشد — آداپتور v2.1 شناسایی شد (پیشنهاد: ELM327 v1.5)"
+                        else -> "آداپتور متصل است ولی ${ecu.shortLabel} پاسخ نداد (سوئیچ باز و سوکت بررسی شود)"
+                    }
                     _uiState.update {
                         it.copy(
                             connectionStatus = ConnectionStatus.CONNECTED,
-                            activeProtocolLabel = protocol,
-                            statusMessage = "متصل — ${ecu.shortLabel}",
+                            activeProtocolLabel = init.protocolLabel,
+                            statusMessage = msg,
+                            snackbarMessage = if (init.ecuResponded) "ارتباط با ${ecu.shortLabel} برقرار شد" else msg,
                         )
                     }
-                    if (wasPolling) startPolling()
+                    if (wasPolling || init.ecuResponded) startPolling()
                 }.onFailure { err ->
                     _uiState.update {
                         it.copy(
@@ -203,6 +232,9 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
 
     fun connectToDevice(device: BluetoothDeviceUi) {
         stopPolling()
+        supportedPidHexes = emptySet()
+        pidFailCounts.clear()
+        unsupportedParams.clear()
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -229,24 +261,47 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
 
+            val targetEcu = _uiState.value.selectedEcu
             _uiState.update {
                 it.copy(
                     connectionStatus = ConnectionStatus.INITIALIZING,
-                    statusMessage = "راه‌اندازی آداپتور و پروتکل ${_uiState.value.selectedEcu.protocol.shortCode}...",
+                    statusMessage = "راه‌اندازی آداپتور و جستجوی پروتکل ${targetEcu.shortLabel}...",
                 )
             }
 
-            val initRes = bluetoothManager.initializeElm(_uiState.value.selectedEcu) { out, txt, err ->
-                addTerminalLog(out, txt, err)
-            }
+            val initRes = bluetoothManager.initializeAndProbeElm(
+                ecu = targetEcu,
+                onStatus = { statusText ->
+                    _uiState.update { it.copy(statusMessage = statusText) }
+                },
+                onLog = { out, txt, err ->
+                    addTerminalLog(out, txt, err)
+                },
+            )
 
-            initRes.onSuccess { protocol ->
+            initRes.onSuccess { init ->
+                supportedPidHexes = init.supportedPids
+                isActiveKwpMode = init.lockedProtocol == com.example.model.EcuProtocol.KWP_FAST ||
+                    init.lockedProtocol == com.example.model.EcuProtocol.KWP_5BAUD ||
+                    targetEcu.useKwpDtcFallback
+                val statusMsg = when {
+                    init.ecuResponded -> "متصل به ${device.name} · ${targetEcu.shortLabel}"
+                    init.isCloneV21 -> "پاسخی از ایسیو دریافت نشد — آداپتور شما v2.1 است؛ برای ${targetEcu.shortLabel} نسخه v1.5 لازم است."
+                    else -> "آداپتور متصل شد اما ایسیو پاسخ نداد — سوئیچ را باز کنید و ترمینال را بررسی نمایید."
+                }
+                if (!init.ecuResponded) {
+                    addTerminalLog(
+                        false,
+                        "راهنما: ایسیو پاسخ نداد. ۱) سوئیچ کاملاً باز باشد. ۲) نسخه آداپتور: ${init.elmVersion}. ۳) در ترمینال دستور 0100 یا 010C را تست کنید.",
+                        true,
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         connectionStatus = ConnectionStatus.CONNECTED,
-                        activeProtocolLabel = protocol,
-                        statusMessage = "متصل به ${device.name}",
-                        snackbarMessage = "اتصال با موفقیت برقرار شد",
+                        activeProtocolLabel = init.protocolLabel,
+                        statusMessage = statusMsg,
+                        snackbarMessage = if (init.ecuResponded) "ارتباط با ایسیو ${targetEcu.shortLabel} برقرار شد" else statusMsg,
                     )
                 }
                 startPolling()
@@ -332,12 +387,12 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                     delay(420L)
                 }
             } else if (status == ConnectionStatus.CONNECTED) {
-                val liveParams = TelemetryParam.entries
+                val allParams = TelemetryParam.entries
                 var cycle = 0
                 while (isActive && _uiState.value.connectionStatus == ConnectionStatus.CONNECTED) {
                     val currentValues = _uiState.value.liveValues.toMutableMap()
-                    val fastBatch = if (cycle % 3 == 0) {
-                        liveParams
+                    val candidateBatch = if (cycle % 3 == 0) {
+                        allParams
                     } else {
                         listOf(
                             TelemetryParam.RPM,
@@ -346,14 +401,44 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                             TelemetryParam.THROTTLE,
                             TelemetryParam.MAP,
                             TelemetryParam.O2_B1S1,
+                            TelemetryParam.VOLTAGE,
                         )
                     }
-                    for (param in fastBatch) {
+
+                    // Filter out unsupported PIDs so slow Iranian KWP ECUs (SSAT/Sagem/Delphi) stay responsive
+                    val batch = candidateBatch.filter { param ->
+                        if (param == TelemetryParam.VOLTAGE) return@filter true
+                        if (param in unsupportedParams) return@filter false
+                        val pidHex = param.pidCommand.removePrefix("01").uppercase()
+                        if (supportedPidHexes.isNotEmpty() && pidHex in "01".."20" && pidHex !in supportedPidHexes) {
+                            return@filter false
+                        }
+                        true
+                    }
+
+                    for (param in batch) {
                         if (!isActive) break
-                        val res = bluetoothManager.sendRawCommand(param.pidCommand, timeoutMs = 1300L)
+                        val res = bluetoothManager.sendRawCommand(param.pidCommand, timeoutMs = 1500L)
                         res.onSuccess { raw ->
-                            Elm327Parser.parsePidValue(param, raw)?.let { parsed ->
+                            val parsed = Elm327Parser.parsePidValue(param, raw)
+                            if (parsed != null) {
                                 currentValues[param] = parsed
+                                pidFailCounts[param] = 0
+                            } else {
+                                val fails = (pidFailCounts[param] ?: 0) + 1
+                                pidFailCounts[param] = fails
+                                if (param != TelemetryParam.VOLTAGE && (fails == 1 || Elm327Parser.isNegativeResponse(raw))) {
+                                    val cleaned = Elm327Parser.cleanResponse(raw).ifEmpty { "NO DATA" }
+                                    val neg = Elm327Parser.parseNegativeResponse(raw)
+                                    addTerminalLog(
+                                        false,
+                                        "${param.pidCommand}: ${neg?.messageFa ?: cleaned}",
+                                        true,
+                                    )
+                                }
+                                if (param != TelemetryParam.VOLTAGE && fails >= 3 && (Elm327Parser.isNegativeResponse(raw) || Elm327Parser.isErrorResponse(raw))) {
+                                    unsupportedParams.add(param)
+                                }
                             }
                         }.onFailure { err ->
                             addTerminalLog(false, err.message ?: "قطع ارتباط", true)
@@ -509,16 +594,31 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
 
             for ((bucket, cmd, header) in modeList) {
                 addTerminalLog(true, cmd)
-                val res = bluetoothManager.sendRawCommand(cmd, timeoutMs = 2600L)
+                val res = bluetoothManager.sendRawCommand(cmd, timeoutMs = 2800L)
                 res.onSuccess { raw ->
                     val cleaned = Elm327Parser.cleanResponse(raw)
-                    addTerminalLog(false, cleaned.ifEmpty { "NO DATA" }, false)
+                    val neg = Elm327Parser.parseNegativeResponse(cleaned)
+                    addTerminalLog(false, neg?.let { "$cleaned (${it.messageFa})" } ?: cleaned.ifEmpty { "NO DATA" }, neg != null)
                     val codes = Elm327Parser.parseDtcCodes(cleaned, header)
                     codes.forEach { code ->
                         collected.add(PersianDtcDictionary.lookup(code, bucket))
                     }
                 }.onFailure { err ->
                     addTerminalLog(false, err.message ?: "خطا در اسکن", true)
+                }
+            }
+
+            // KWP2000 fallback (18 00 FF 00 -> 58) for Iranian ECUs like SSAT/Sagem/Valeo/Delphi MT05
+            if (collected.isEmpty() && (isActiveKwpMode || _uiState.value.selectedEcu.useKwpDtcFallback)) {
+                addTerminalLog(true, "1800FF00")
+                val kwpRes = bluetoothManager.sendRawCommand("1800FF00", timeoutMs = 2800L)
+                kwpRes.onSuccess { raw ->
+                    val cleaned = Elm327Parser.cleanResponse(raw)
+                    val neg = Elm327Parser.parseNegativeResponse(cleaned)
+                    addTerminalLog(false, neg?.let { "$cleaned (${it.messageFa})" } ?: cleaned.ifEmpty { "NO DATA" }, neg != null)
+                    Elm327Parser.parseDtcCodes(cleaned, "58").forEach { code ->
+                        collected.add(PersianDtcDictionary.lookup(code, DtcBucket.STORED))
+                    }
                 }
             }
 
@@ -564,26 +664,56 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
             stopPolling()
             _uiState.update { it.copy(isClearingDtc = true) }
             addTerminalLog(true, "04")
-            val res = bluetoothManager.sendRawCommand("04", timeoutMs = 3000L)
+            val res = bluetoothManager.sendRawCommand("04", timeoutMs = 3200L)
+            var cleared = false
+            var feedback = "ارسال فرمان پاک کردن خطا ناموفق بود"
+
             res.onSuccess { raw ->
                 val cleaned = Elm327Parser.cleanResponse(raw)
-                addTerminalLog(false, cleaned.ifEmpty { "44" })
-                _uiState.update {
-                    it.copy(
-                        isClearingDtc = false,
-                        dtcList = emptyList(),
-                        lastDtcScanTime = nowTime(),
-                        snackbarMessage = "فرمان پاک کردن خطاها ارسال شد؛ پس از استارت مجدد بررسی کنید.",
-                    )
+                val hex = Elm327Parser.extractHexStream(cleaned, echoedCommand = "04")
+                val neg = Elm327Parser.parseNegativeResponse(cleaned)
+                addTerminalLog(false, neg?.let { "$cleaned (${it.messageFa})" } ?: cleaned.ifEmpty { "NO DATA" }, neg != null || Elm327Parser.isErrorResponse(cleaned))
+                when {
+                    hex.contains("44") -> {
+                        cleared = true
+                        feedback = "خطاها و چراغ چک با موفقیت پاک شدند."
+                    }
+                    neg != null -> {
+                        feedback = neg.messageFa
+                    }
+                    else -> {
+                        // Try KWP2000 ClearDiagnosticInformation (14 FF 00 -> 54)
+                        if (isActiveKwpMode || _uiState.value.selectedEcu.useKwpDtcFallback) {
+                            addTerminalLog(true, "14FF00")
+                            bluetoothManager.sendRawCommand("14FF00", timeoutMs = 2800L).onSuccess { kwpRaw ->
+                                val kwpClean = Elm327Parser.cleanResponse(kwpRaw)
+                                val kwpHex = Elm327Parser.extractHexStream(kwpClean, echoedCommand = "14FF00")
+                                val kwpNeg = Elm327Parser.parseNegativeResponse(kwpClean)
+                                addTerminalLog(false, kwpNeg?.let { "$kwpClean (${it.messageFa})" } ?: kwpClean.ifEmpty { "NO DATA" }, kwpNeg != null)
+                                if (kwpHex.contains("54")) {
+                                    cleared = true
+                                    feedback = "خطاها با دستور KWP2000 (14FF00) پاک شدند."
+                                } else {
+                                    feedback = kwpNeg?.messageFa ?: "ایسیو پاسخ تایید پاک کردن خطا را ارسال نکرد."
+                                }
+                            }
+                        } else {
+                            feedback = "ایسیو پاسخ تایید (44) را ارسال نکرد؛ مطمئن شوید موتور خاموش و سوئیچ باز است."
+                        }
+                    }
                 }
             }.onFailure { err ->
                 addTerminalLog(false, err.message ?: "خطا در پاک کردن کدها", true)
-                _uiState.update {
-                    it.copy(
-                        isClearingDtc = false,
-                        snackbarMessage = err.message ?: "ارسال فرمان 04 ناموفق بود",
-                    )
-                }
+                feedback = err.message ?: "ارسال فرمان 04 ناموفق بود"
+            }
+
+            _uiState.update {
+                it.copy(
+                    isClearingDtc = false,
+                    dtcList = if (cleared) emptyList() else it.dtcList,
+                    lastDtcScanTime = nowTime(),
+                    snackbarMessage = feedback,
+                )
             }
             if (wasPolling) startPolling()
         }

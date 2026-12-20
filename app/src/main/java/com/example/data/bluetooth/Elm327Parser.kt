@@ -2,16 +2,23 @@ package com.example.data.bluetooth
 
 import com.example.model.TelemetryParam
 
+data class NegativeResponse(
+    val serviceHex: String,
+    val nrcHex: String,
+    val messageFa: String,
+)
+
 object Elm327Parser {
 
     fun cleanResponse(raw: String): String {
         return raw
             .replace("\r", " ")
             .replace("\n", " ")
-            .replace(">", "")
-            .replace("SEARCHING...", "", ignoreCase = true)
-            .replace("BUS INIT: ...OK", "", ignoreCase = true)
-            .replace("BUS INIT: OK", "", ignoreCase = true)
+            .replace(">", " ")
+            .replace(Regex("SEARCHING\\.*", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("BUS\\s*INIT\\s*:\\s*\\.*\\s*OK", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("STOPPED", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
     }
 
@@ -21,9 +28,65 @@ object Elm327Parser {
             upper.contains("UNABLE TO CONNECT") ||
             upper.contains("CAN ERROR") ||
             upper.contains("BUS ERROR") ||
+            upper.contains("BUS INIT: ...ERROR") ||
+            upper.contains("FB ERROR") ||
+            upper.contains("DATA ERROR") ||
             upper.contains("ERROR") ||
-            upper.contains("?") ||
-            upper.contains("STOPPED")
+            upper.contains("?")
+    }
+
+    fun isNegativeResponse(raw: String): Boolean = parseNegativeResponse(raw) != null
+
+    fun parseNegativeResponse(raw: String): NegativeResponse? {
+        val hex = extractHexStream(raw, echoedCommand = null)
+        val idx = hex.indexOf("7F")
+        if (idx < 0 || idx + 6 > hex.length) return null
+        val service = hex.substring(idx + 2, idx + 4)
+        val nrc = hex.substring(idx + 4, idx + 6)
+        val message = when (nrc) {
+            "10" -> "خطای عمومی ایسیو (General Reject)"
+            "11" -> "این سرویس توسط ایسیو پشتیبانی نمی‌شود"
+            "12" -> "این پارامتر (PID) توسط ایسیو پشتیبانی نمی‌شود"
+            "13" -> "طول پیام نامعتبر است"
+            "21" -> "ایسیو مشغول است؛ مجدداً تلاش کنید"
+            "22" -> "شرایط اجرا فراهم نیست (موتور خاموش و سوئیچ باز باشد)"
+            "31" -> "مقدار یا آدرس خارج از محدوده ایسیو"
+            "33" -> "نیاز به مجوز امنیتی ایسیو (Security Access)"
+            "78" -> "ایسیو در حال آماده‌سازی پاسخ است"
+            else -> "پاسخ منفی ایسیو (NRC 0x$nrc)"
+        }
+        return NegativeResponse(service, nrc, message)
+    }
+
+    /**
+     * Extracts pure hex bytes from messy ELM327 responses containing BUS INIT, colons,
+     * OK banners, optional echoed commands, or stray text.
+     */
+    fun extractHexStream(raw: String, echoedCommand: String? = null): String {
+        val cleaned = cleanResponse(raw).uppercase()
+        if (cleaned.isEmpty() || isErrorResponse(cleaned)) return ""
+
+        // Strip CAN multi-frame index prefixes such as "0:", "1:", "2:"
+        val withoutFramePrefixes = cleaned.replace(Regex("""(^|\s)[0-9A-F]\s*:"""), " ")
+
+        val hexTokens = withoutFramePrefixes
+            .split(Regex("\\s+"))
+            .filter { token ->
+                token.isNotEmpty() &&
+                    token != "OK" &&
+                    token != "ELM327" &&
+                    token.length % 2 == 0 &&
+                    token.all { ch -> ch in '0'..'9' || ch in 'A'..'F' }
+            }
+
+        var joined = hexTokens.joinToString("")
+        if (!echoedCommand.isNullOrBlank()) {
+            val echoHex = echoedCommand.replace(" ", "").uppercase()
+            if (echoHex.length >= 2 && joined.startsWith(echoHex)) {
+                joined = joined.removePrefix(echoHex)
+            }
+        }
+        return joined
     }
 
     fun parseVoltage(raw: String): Float? {
@@ -32,17 +95,44 @@ object Elm327Parser {
         return match.groupValues[1].toFloatOrNull()
     }
 
+    /**
+     * Parses a Mode 01 supported PIDs response (e.g. 0100 -> 41 00 XX XX XX XX).
+     * Returns the set of supported PID hex codes (e.g. "0C", "05", "11").
+     */
+    fun parseSupportedPids0100(raw: String): Set<String> {
+        val hex = extractHexStream(raw, echoedCommand = "0100")
+        val marker = "4100"
+        val startIdx = hex.indexOf(marker)
+        if (startIdx < 0 || startIdx + marker.length + 8 > hex.length) return emptySet()
+
+        val bitmapHex = hex.substring(startIdx + marker.length, startIdx + marker.length + 8)
+        val mask = bitmapHex.toLongOrNull(16) ?: return emptySet()
+        val supported = linkedSetOf<String>()
+        for (bit in 0 until 32) {
+            if ((mask and (1L shl (31 - bit))) != 0L) {
+                val pid = bit + 1
+                supported.add(pid.toString(16).uppercase().padStart(2, '0'))
+            }
+        }
+        return supported
+    }
+
+    fun isValidObd01Response(raw: String): Boolean {
+        val hex = extractHexStream(raw, echoedCommand = null)
+        return hex.contains("4100") || hex.contains("410C") || hex.contains("4105") || hex.contains("4111") || hex.contains("410B")
+    }
+
     fun parsePidValue(param: TelemetryParam, raw: String): Float? {
         if (param == TelemetryParam.VOLTAGE) return parseVoltage(raw)
         val cleaned = cleanResponse(raw)
-        if (cleaned.isEmpty() || isErrorResponse(cleaned)) return null
+        if (cleaned.isEmpty() || isErrorResponse(cleaned) || isNegativeResponse(cleaned)) return null
 
-        val hexOnly = cleaned.replace(" ", "").uppercase()
-        if (!hexOnly.all { it in '0'..'9' || it in 'A'..'F' }) return null
+        val hexOnly = extractHexStream(raw, echoedCommand = param.pidCommand)
+        if (hexOnly.isEmpty()) return null
 
         val expectedPidHex = param.pidCommand.removePrefix("01").uppercase()
         val header = "41$expectedPidHex"
-        val startIdx = hexOnly.indexOf(header)
+        val startIdx = findHeaderOnByteBoundary(hexOnly, header)
         if (startIdx < 0) return null
 
         val dataHex = hexOnly.substring(startIdx + header.length)
@@ -70,23 +160,46 @@ object Elm327Parser {
         }
     }
 
+    private fun findHeaderOnByteBoundary(hex: String, header: String): Int {
+        var idx = hex.indexOf(header)
+        while (idx >= 0) {
+            if (idx % 2 == 0) return idx
+            idx = hex.indexOf(header, idx + 1)
+        }
+        return -1
+    }
+
     /**
-     * Parses OBD-II Mode 03 (43), Mode 07 (47), or Mode 0A (4A) DTC frames into SAE codes.
+     * Parses OBD-II Mode 03 (43), Mode 07 (47), Mode 0A (4A) or KWP Mode 18 (58) DTC frames into SAE codes.
      */
     fun parseDtcCodes(raw: String, modeHeaderHex: String): List<String> {
         val cleaned = cleanResponse(raw)
-        if (cleaned.isEmpty() || isErrorResponse(cleaned)) return emptyList()
+        if (cleaned.isEmpty() || isErrorResponse(cleaned) || isNegativeResponse(cleaned)) return emptyList()
 
-        // Split multi-line CAN frames or concatenated spaces
-        val tokens = cleaned
-            .uppercase()
-            .replace(":", " ")
-            .split(Regex("\\s+"))
-            .filter { it.isNotEmpty() && it.all { ch -> ch in '0'..'9' || ch in 'A'..'F' } }
+        val hex = extractHexStream(raw, echoedCommand = null)
+        if (hex.isEmpty()) return emptyList()
 
-        val hex = tokens.joinToString("")
         val marker = modeHeaderHex.uppercase()
         val found = linkedSetOf<String>()
+
+        // Special handling for KWP2000 ReadDTCByStatus (18 00 FF 00 -> 58 <count> <DTC_HI> <DTC_LO> <STATUS> ...)
+        if (marker == "58") {
+            val idx = findHeaderOnByteBoundary(hex, "58")
+            if (idx >= 0 && idx + 4 <= hex.length) {
+                val count = hex.substring(idx + 2, idx + 4).toIntOrNull(16) ?: 0
+                var pos = idx + 4
+                var parsed = 0
+                while (parsed < count && pos + 6 <= hex.length) {
+                    val word = hex.substring(pos, pos + 4)
+                    pos += 6 // 2 bytes DTC + 1 byte status
+                    parsed++
+                    if (word != "0000") {
+                        decodeDtcWord(word)?.let { found.add(it) }
+                    }
+                }
+            }
+            return found.toList()
+        }
 
         var searchIndex = 0
         while (searchIndex < hex.length) {

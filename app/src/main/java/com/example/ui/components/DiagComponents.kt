@@ -844,9 +844,14 @@ fun EcuPickerSheet(
                                         border = BorderStroke(1.dp, HairlineBorder),
                                     ) {
                                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                            val protoText = if (ecu.fallbackProtocols.isNotEmpty() && ecu.id != "auto_obd") {
+                                                "${ecu.protocol.shortCode}+${ecu.fallbackProtocols.first().shortCode}"
+                                            } else {
+                                                ecu.protocol.shortCode
+                                            }
                                             Text(
-                                                text = ecu.protocol.shortCode,
-                                                style = MonoSmall.copy(fontSize = 11.sp),
+                                                text = protoText,
+                                                style = MonoSmall.copy(fontSize = 10.sp),
                                                 color = accent,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                             )
