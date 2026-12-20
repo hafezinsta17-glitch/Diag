@@ -229,6 +229,7 @@ class Elm327BluetoothManager(private val context: Context) {
 
         var lastKwpSessionHit: ElmInitResult? = null
         var lastRawHint = ""
+        var headersSpacesOn = false
 
         for (protocol in protocolsToTry) {
             onStatus("بررسی پروتکل ${protocol.shortCode} برای ${ecu.shortLabel}...")
@@ -330,9 +331,16 @@ class Elm327BluetoothManager(private val context: Context) {
                     )
                 }
 
-                // 2) If KWP/ISO header returned NO DATA on Mode 01, try KWP2000 session + direct 2101/2102
-                // (SSAT replies to 2101 and 1800FF00 on 8111F1 even when 1081 is already open or skipped!)
+                // 2) If KWP/ISO header returned NO DATA on Mode 01, enable ATH1/ATS1 FIRST!
+                // On ELM327 v2.1 clones, ATH0/ATS0 drops long 2101 frames (NO DATA) and corrupts 1A80,
+                // whereas ATH1/ATS1 returns complete, deterministic KWP2000 frames.
                 if (isKwpOrIso && header != null && ecu.useKwpDtcFallback) {
+                    if (!headersSpacesOn) {
+                        setHeadersAndSpaces(enabled = true, onLog = onLog)
+                        headersSpacesOn = true
+                    }
+                    drainInputQuietly()
+
                     val sessionCmds = listOf("1081", "10C0")
                     var sessionOpened = false
                     for (sCmd in sessionCmds) {
@@ -344,10 +352,12 @@ class Elm327BluetoothManager(private val context: Context) {
                         }
                     }
 
-                    // If opening the session unlocked standard Mode 01, prefer Mode 01
+                    // If opening the session unlocked standard Mode 01, restore ATH0/ATS0 and prefer Mode 01
                     if (sessionOpened) {
+                        delay(120L)
                         val reProbe010C = probeCommand("010C", timeoutMs = 2200L, onLog = onLog)
                         if (reProbe010C != null && Elm327Parser.isValidObd01Response(reProbe010C)) {
+                            setHeadersAndSpaces(enabled = false, onLog = onLog)
                             val dpLabel = fetchActiveProtocolLabel(protocol, header)
                             return@withContext Result.success(
                                 ElmInitResult(
@@ -366,16 +376,23 @@ class Elm327BluetoothManager(private val context: Context) {
                         }
                     }
 
-                    // Probe primary KWP2000 ReadDataByLocalIdentifier commands (2101, 2102)
-                    // Avoid spamming 2108/2180/21A0/21C0 if 2101 already succeeded, because slow ECUs drop session!
+                    // Probe primary KWP2000 ReadDataByLocalIdentifier commands (2101, 2102) with ATH1/ATS1 ON
                     val workingReads = mutableListOf<String>()
                     var firstDataFrame = ""
-                    val probe2101 = probeCommand("2101", timeoutMs = 2400L, onLog = onLog)
+                    drainInputQuietly()
+                    var probe2101 = probeCommand("2101", timeoutMs = 2800L, onLog = onLog)
+                    if (probe2101 == null || !Elm327Parser.isValidKwpDataResponse(probe2101)) {
+                        delay(160L)
+                        drainInputQuietly()
+                        probe2101 = probeCommand("2101", timeoutMs = 2800L, onLog = onLog)
+                    }
                     if (probe2101 != null && Elm327Parser.isValidKwpDataResponse(probe2101)) {
                         workingReads.add("2101")
                         firstDataFrame = probe2101
                     }
-                    val probe2102 = probeCommand("2102", timeoutMs = 2000L, onLog = onLog)
+                    delay(100L)
+                    drainInputQuietly()
+                    val probe2102 = probeCommand("2102", timeoutMs = 2200L, onLog = onLog)
                     if (probe2102 != null && Elm327Parser.isValidKwpDataResponse(probe2102)) {
                         workingReads.add("2102")
                         if (firstDataFrame.isEmpty()) firstDataFrame = probe2102
@@ -383,7 +400,7 @@ class Elm327BluetoothManager(private val context: Context) {
 
                     if (workingReads.isEmpty() && sessionOpened) {
                         for (kCmd in listOf("2108", "2180", "21A0")) {
-                            val kRes = probeCommand(kCmd, timeoutMs = 1900L, onLog = onLog)
+                            val kRes = probeCommand(kCmd, timeoutMs = 2000L, onLog = onLog)
                             if (kRes != null && Elm327Parser.isValidKwpDataResponse(kRes)) {
                                 workingReads.add(kCmd)
                                 if (firstDataFrame.isEmpty()) firstDataFrame = kRes
@@ -395,29 +412,35 @@ class Elm327BluetoothManager(private val context: Context) {
                     if (sessionOpened || workingReads.isNotEmpty()) {
                         // Read ECU software/hardware ID once (1A80 -> e.g. I4A11120----KH-H43M-1-12)
                         var ecuIdText = ""
-                        delay(80L)
-                        val idRes = probeCommand("1A80", timeoutMs = 2400L, onLog = onLog)
+                        delay(100L)
+                        drainInputQuietly()
+                        val idRes = probeCommand("1A80", timeoutMs = 2600L, onLog = onLog)
                         if (idRes != null) {
                             ecuIdText = Elm327Parser.parseKwpEcuId1A80(idRes).orEmpty()
                             if (ecuIdText.isNotEmpty()) {
                                 onLog(false, "شناسه ایسیو: $ecuIdText", false)
                             }
                         }
+                        val finalReads = when {
+                            workingReads.isEmpty() -> listOf("2101")
+                            ecu.id == "ssat_ecu" && "2101" !in workingReads -> listOf("2101") + workingReads
+                            else -> workingReads.toList()
+                        }
                         val dpLabel = fetchActiveProtocolLabel(protocol, header)
                         val hit = ElmInitResult(
-                            protocolLabel = "$dpLabel (نشست KWP)",
+                            protocolLabel = "$dpLabel (KWP · ATH1)",
                             lockedProtocol = protocol,
                             activeHeader = header,
                             ecuResponded = true,
                             dataMode = EcuDataMode.KWP_SESSION,
                             supportedPids = emptySet(),
-                            workingKwpReadCommands = workingReads.ifEmpty { listOf("2101") },
+                            workingKwpReadCommands = finalReads,
                             elmVersion = elmVersion,
                             isCloneV21 = isCloneV21,
                             lastRawHint = firstDataFrame.ifEmpty { lastRawHint },
                             ecuIdText = ecuIdText,
                         )
-                        // Return immediately on physical KWP data hit (e.g. 8111F1 -> 2101)
+                        // Return immediately on physical KWP data hit while keeping ATH1/ATS1 ON!
                         if (workingReads.isNotEmpty()) {
                             return@withContext Result.success(hit)
                         }
@@ -425,18 +448,28 @@ class Elm327BluetoothManager(private val context: Context) {
                             lastKwpSessionHit = hit
                         }
                     }
+
+                    // Restore ATH0/ATS0 before trying the next Mode 01 header/protocol candidate
+                    if (headersSpacesOn) {
+                        setHeadersAndSpaces(enabled = false, onLog = onLog)
+                        headersSpacesOn = false
+                    }
                 }
             }
         }
 
-        // If we opened a KWP session earlier (even without Mode 01), return it honestly
+        // If we opened a KWP session earlier (even without Mode 01), keep ATH1/ATS1 ON and return it
         if (lastKwpSessionHit != null) {
             sendRawCommand(lastKwpSessionHit.lockedProtocol.elmCommand, timeoutMs = 1500L)
             lastKwpSessionHit.activeHeader?.let { sendRawCommand("ATSH$it", timeoutMs = 1500L) }
+            setHeadersAndSpaces(enabled = true, onLog = onLog)
             return@withContext Result.success(lastKwpSessionHit)
         }
 
-        // Restore selected primary protocol so user can still send manual commands in Terminal
+        // Restore selected primary protocol and clean ATH0/ATS0 so user can send manual commands
+        if (headersSpacesOn) {
+            setHeadersAndSpaces(enabled = false, onLog = onLog)
+        }
         sendRawCommand(ecu.protocol.elmCommand, timeoutMs = 1800L)
         Result.success(
             ElmInitResult(
@@ -493,12 +526,19 @@ class Elm327BluetoothManager(private val context: Context) {
         val winKwpCmds = mutableListOf<String>()
         var winFrame = ""
 
+        var snifferHeadersOn = false
         for ((proto, hdr, cmds) in tests) {
+            val wantHeaders = proto == EcuProtocol.KWP_FAST
+            if (wantHeaders != snifferHeadersOn) {
+                setHeadersAndSpaces(enabled = wantHeaders, onLog = onLog)
+                snifferHeadersOn = wantHeaders
+            }
             val sp = proto.elmCommand
             sendRawCommand(sp, 1800L)
             if (hdr != null) sendRawCommand("ATSH$hdr", 1500L)
             for (cmd in cmds) {
-                val res = sendRawCommand(cmd, 2200L).getOrNull().orEmpty()
+                drainInputQuietly()
+                val res = sendRawCommand(cmd, 2400L).getOrNull().orEmpty()
                 val cleaned = Elm327Parser.cleanResponse(res).ifEmpty { "NO DATA" }
                 val isErr = Elm327Parser.isErrorResponse(cleaned) || Elm327Parser.isNegativeResponse(cleaned)
                 onLog(true, "[$sp/${hdr ?: "DEF"}] $cmd", false)
@@ -537,7 +577,11 @@ class Elm327BluetoothManager(private val context: Context) {
         if (restoreHeader != null) {
             sendRawCommand("ATSH$restoreHeader", 1500L)
         }
-        if (winMode == EcuDataMode.KWP_SESSION) {
+        val keepHeadersOn = winMode == EcuDataMode.KWP_SESSION
+        if (keepHeadersOn != snifferHeadersOn) {
+            setHeadersAndSpaces(enabled = keepHeadersOn, onLog = onLog)
+        }
+        if (keepHeadersOn) {
             sendRawCommand("1081", 1800L)
         }
 
@@ -613,14 +657,25 @@ class Elm327BluetoothManager(private val context: Context) {
             delay(200L)
         }
 
-        // Restore clean parser mode so normal polling continues without header interference
-        sendRawCommand("ATH0", 1500L)
-        sendRawCommand("ATS0", 1500L)
+        // Keep ATH1/ATS1 active so subsequent KWP2000 2101/2102 polling stays uncorrupted
         sendRawCommand("ATSP5", 1500L)
         sendRawCommand("ATSH$targetHdr", 1500L)
         delay(120L)
-        onLog(false, "=== پایان ثبت فریم خام (ATH0/ATS0 بازیابی شد) ===", false)
+        onLog(false, "=== پایان ثبت فریم خام (ATH1/ATS1 برای پایداری KWP2000 فعال ماند) ===", false)
         lastData to parsedId
+    }
+
+    private suspend fun setHeadersAndSpaces(
+        enabled: Boolean,
+        onLog: (isOutgoing: Boolean, text: String, isError: Boolean) -> Unit,
+    ) {
+        val cmds = if (enabled) listOf("ATH1", "ATS1") else listOf("ATH0", "ATS0")
+        for (cmd in cmds) {
+            onLog(true, cmd, false)
+            val cleaned = Elm327Parser.cleanResponse(sendRawCommand(cmd, 1500L).getOrNull().orEmpty())
+            onLog(false, cleaned.ifEmpty { "OK" }, Elm327Parser.isErrorResponse(cleaned))
+            delay(60L)
+        }
     }
 
     private suspend fun drainInputQuietly() = ioMutex.withLock {

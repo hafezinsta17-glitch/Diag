@@ -178,6 +178,43 @@ object Elm327Parser {
     }
 
     /**
+     * Parses a KWP2000 2101 response into clean payload bytes.
+     * When ATH1/ATS1 is enabled (e.g. "80 F1 11 5C 61 01 79 3D ... EA"), strips the KWP header,
+     * the "61 01" service/PID prefix, and the single trailing checksum byte.
+     * Falls back to raw hex bytes for legacy ATH0 frames (e.g. "5C 3D 16 ...").
+     */
+    fun parseKwp2101PayloadBytes(raw: String): List<Int> {
+        val hex = extractHexStream(raw, echoedCommand = null)
+        if (hex.isEmpty()) return emptyList()
+        val idx = findHeaderOnByteBoundary(hex, "6101")
+        if (idx >= 0 && idx + 4 < hex.length) {
+            val payload = hex.substring(idx + 4)
+            val bytes = payload.chunked(2).mapNotNull { pair ->
+                if (pair.length == 2) pair.toIntOrNull(16) else null
+            }
+            // With ATH1 header present (e.g. "80 F1 11 5C 61 01 ... EA"), drop trailing checksum byte
+            return if (idx >= 6 && bytes.size >= 2) bytes.dropLast(1) else bytes
+        }
+        return hex.chunked(2).mapNotNull { pair ->
+            if (pair.length == 2) pair.toIntOrNull(16) else null
+        }
+    }
+
+    /**
+     * Validates a KWP2000 ClearDiagnosticInformation (14FF00 -> 54) positive response
+     * without false-positives from an ATH1 trailing checksum byte.
+     */
+    fun isValidKwpClearResponse(raw: String): Boolean {
+        val cleaned = cleanResponse(raw)
+        if (cleaned.isEmpty() || isErrorResponse(cleaned) || isNegativeResponse(cleaned)) return false
+        val hex = extractHexStream(cleaned, echoedCommand = "14FF00")
+        val idx = findHeaderOnByteBoundary(hex, "54")
+        if (idx < 0) return false
+        if (idx >= 6 && idx == hex.length - 2) return false
+        return true
+    }
+
+    /**
      * Extracts readable ASCII ECU identification text from a KWP2000 1A80 -> 5A80 response
      * (e.g. SSAT "I4A11120----KH-H43M-1-12").
      */

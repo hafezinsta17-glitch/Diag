@@ -125,6 +125,28 @@ class Elm327ParserTest {
 
         assertEquals(listOf(0x20, 0x0C), Elm327Parser.parse2102DataBytes("61 02 20 0C"))
         assertEquals(listOf(0x20, 0x0C), Elm327Parser.parse2102DataBytes("94 F1 11 61 02 20 0C 6F"))
+
+        // Real SSAT ATH1/ATS1 2101 frame (strips "80 F1 11 5C 61 01" header and trailing "EA" checksum)
+        val realAth1Frame2101 = "80 F1 11 5C 61 01 79 3D 58 9D 77 89 16 00 00 16 D4 00 00 80 2D 00 00 7A 00 00 00 78 03 FF 00 57 00 00 00 B0 B0 B0 B0 00 00 00 00 00 00 00 00 00 73 00 C5 F0 00 00 74 9A EC 11 14 EE 84 00 00 00 00 9A 09 00 84 01 83 03 00 7A E1 03 00 00 00 00 00 00 01 81 EA"
+        assertTrue(Elm327Parser.isValidKwpDataResponse(realAth1Frame2101))
+        val ath1Payload = Elm327Parser.parseKwp2101PayloadBytes(realAth1Frame2101)
+        assertEquals(78, ath1Payload.size)
+        assertEquals(0x79, ath1Payload.first())
+        assertEquals(0x3D, ath1Payload[1])
+        assertEquals(0x81, ath1Payload.last())
+
+        // Legacy ATH0 fallback keeps all bytes when 61 01 prefix was stripped by adapter
+        val legacyPayload = Elm327Parser.parseKwp2101PayloadBytes("5C 3D 16 00 00 00 FF 00 B0 00 00 00 00 B3 96 EC 11 00 00 00 9A 09 00 81 01 7A 03 00 7A E1 03 00 10")
+        assertEquals(33, legacyPayload.size)
+        assertEquals(0x5C, legacyPayload.first())
+        assertEquals(0x10, legacyPayload.last())
+
+        // Safe KWP 14FF00 -> 54 clear validation (ignores unrelated checksum 0x54)
+        assertTrue(Elm327Parser.isValidKwpClearResponse("83 F1 11 54 FF 00 88"))
+        assertTrue(Elm327Parser.isValidKwpClearResponse("54 FF 00"))
+        assertFalse(Elm327Parser.isValidKwpClearResponse("82 F1 11 50 81 54"))
+        assertFalse(Elm327Parser.isValidKwpClearResponse("85 F1 11 58 01 16 61 E1 38"))
+        assertFalse(Elm327Parser.isValidKwpClearResponse("83 F1 11 7F 14 22 25"))
     }
 
     @Test

@@ -230,26 +230,29 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                         init.isCloneV21 -> "پاسخ از ${ecu.shortLabel} دریافت نشد — آداپتور v2.1 شناسایی شد (پیشنهاد: ELM327 v1.5)"
                         else -> "آداپتور متصل است ولی ${ecu.shortLabel} داده‌ای ارسال نکرد"
                     }
-                    val formattedFrame = if (init.dataMode == EcuDataMode.KWP_SESSION && init.lastRawHint.isNotBlank()) {
-                        Elm327Parser.formatHexBytes(init.lastRawHint)
-                    } else ""
-                    val initBytes = if (init.dataMode == EcuDataMode.KWP_SESSION && init.lastRawHint.isNotBlank()) {
-                        Elm327Parser.parseHexBytes(init.lastRawHint)
+                    val init2102 = if (init.dataMode == EcuDataMode.KWP_SESSION && init.lastRawHint.isNotBlank()) {
+                        Elm327Parser.parse2102DataBytes(init.lastRawHint)
                     } else emptyList()
+                    val initBytes = if (init.dataMode == EcuDataMode.KWP_SESSION && init.lastRawHint.isNotBlank() && init2102.isEmpty()) {
+                        Elm327Parser.parseKwp2101PayloadBytes(init.lastRawHint)
+                    } else emptyList()
+                    val formattedFrame = if (initBytes.isNotEmpty()) {
+                        initBytes.joinToString(" ") { "%02X".format(it) }
+                    } else ""
                     _uiState.update {
                         it.copy(
                             connectionStatus = nextStatus,
                             dataMode = init.dataMode,
                             activeProtocolLabel = init.protocolLabel,
                             statusMessage = msg,
-                            lastKwpCommand = if (formattedFrame.isNotEmpty()) init.workingKwpReadCommands.firstOrNull().orEmpty() else "",
+                            lastKwpCommand = if (formattedFrame.isNotEmpty()) "2101" else if (init2102.isNotEmpty()) "2102" else "",
                             lastKwpFrameHex = formattedFrame,
-                            kwpFrameCount = if (formattedFrame.isNotEmpty()) 1 else 0,
-                            kwpLastUpdatedTime = if (formattedFrame.isNotEmpty()) nowTime() else null,
+                            kwpFrameCount = if (formattedFrame.isNotEmpty() || init2102.isNotEmpty()) 1 else 0,
+                            kwpLastUpdatedTime = if (formattedFrame.isNotEmpty() || init2102.isNotEmpty()) nowTime() else null,
                             kwpBytes = initBytes,
                             kwpPrevBytes = emptyList(),
                             kwpBaselineBytes = emptyList(),
-                            kwp2102Bytes = emptyList(),
+                            kwp2102Bytes = init2102,
                             kwpChangedIndices = emptySet(),
                             ecuIdText = init.ecuIdText,
                             snackbarMessage = if (init.ecuResponded) "ارتباط با ${ecu.shortLabel} برقرار شد" else msg,
@@ -341,26 +344,29 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                         true,
                     )
                 }
-                val formattedFrame = if (init.dataMode == EcuDataMode.KWP_SESSION && init.lastRawHint.isNotBlank()) {
-                    Elm327Parser.formatHexBytes(init.lastRawHint)
-                } else ""
-                val initBytes = if (init.dataMode == EcuDataMode.KWP_SESSION && init.lastRawHint.isNotBlank()) {
-                    Elm327Parser.parseHexBytes(init.lastRawHint)
+                val init2102 = if (init.dataMode == EcuDataMode.KWP_SESSION && init.lastRawHint.isNotBlank()) {
+                    Elm327Parser.parse2102DataBytes(init.lastRawHint)
                 } else emptyList()
+                val initBytes = if (init.dataMode == EcuDataMode.KWP_SESSION && init.lastRawHint.isNotBlank() && init2102.isEmpty()) {
+                    Elm327Parser.parseKwp2101PayloadBytes(init.lastRawHint)
+                } else emptyList()
+                val formattedFrame = if (initBytes.isNotEmpty()) {
+                    initBytes.joinToString(" ") { "%02X".format(it) }
+                } else ""
                 _uiState.update {
                     it.copy(
                         connectionStatus = nextStatus,
                         dataMode = init.dataMode,
                         activeProtocolLabel = init.protocolLabel,
                         statusMessage = statusMsg,
-                        lastKwpCommand = if (formattedFrame.isNotEmpty()) init.workingKwpReadCommands.firstOrNull().orEmpty() else "",
+                        lastKwpCommand = if (formattedFrame.isNotEmpty()) "2101" else if (init2102.isNotEmpty()) "2102" else "",
                         lastKwpFrameHex = formattedFrame,
-                        kwpFrameCount = if (formattedFrame.isNotEmpty()) 1 else 0,
-                        kwpLastUpdatedTime = if (formattedFrame.isNotEmpty()) nowTime() else null,
+                        kwpFrameCount = if (formattedFrame.isNotEmpty() || init2102.isNotEmpty()) 1 else 0,
+                        kwpLastUpdatedTime = if (formattedFrame.isNotEmpty() || init2102.isNotEmpty()) nowTime() else null,
                         kwpBytes = initBytes,
                         kwpPrevBytes = emptyList(),
                         kwpBaselineBytes = emptyList(),
-                        kwp2102Bytes = emptyList(),
+                        kwp2102Bytes = init2102,
                         kwpChangedIndices = emptySet(),
                         ecuIdText = init.ecuIdText,
                         snackbarMessage = if (init.ecuResponded) "ارتباط با ایسیو ${targetEcu.shortLabel} برقرار شد" else statusMsg,
@@ -408,8 +414,14 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 isActiveKwpMode = scanRes.foundDataMode == EcuDataMode.KWP_SESSION
             }
-            val formattedFrame = if (scanRes.lastRawFrame.isNotBlank() && scanRes.foundDataMode == EcuDataMode.KWP_SESSION) {
-                Elm327Parser.formatHexBytes(scanRes.lastRawFrame)
+            val scan2102 = if (scanRes.lastRawFrame.isNotBlank() && scanRes.foundDataMode == EcuDataMode.KWP_SESSION) {
+                Elm327Parser.parse2102DataBytes(scanRes.lastRawFrame)
+            } else emptyList()
+            val scanBytes = if (scanRes.lastRawFrame.isNotBlank() && scanRes.foundDataMode == EcuDataMode.KWP_SESSION && scan2102.isEmpty()) {
+                Elm327Parser.parseKwp2101PayloadBytes(scanRes.lastRawFrame)
+            } else emptyList()
+            val formattedFrame = if (scanBytes.isNotEmpty()) {
+                scanBytes.joinToString(" ") { "%02X".format(it) }
             } else _uiState.value.lastKwpFrameHex
             val nextLabel = if (found) {
                 val protoCode = scanRes.foundProtocol?.shortCode.orEmpty()
@@ -424,6 +436,8 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                     activeProtocolLabel = nextLabel,
                     lastKwpCommand = if (scanRes.workingKwpCommands.isNotEmpty()) scanRes.workingKwpCommands.first() else it.lastKwpCommand,
                     lastKwpFrameHex = formattedFrame,
+                    kwpBytes = if (scanBytes.isNotEmpty()) scanBytes else it.kwpBytes,
+                    kwp2102Bytes = if (scan2102.isNotEmpty()) scan2102 else it.kwp2102Bytes,
                     kwpFrameCount = if (scanRes.lastRawFrame.isNotBlank() && scanRes.foundDataMode == EcuDataMode.KWP_SESSION) it.kwpFrameCount + 1 else it.kwpFrameCount,
                     kwpLastUpdatedTime = if (scanRes.lastRawFrame.isNotBlank() && scanRes.foundDataMode == EcuDataMode.KWP_SESSION) nowTime() else it.kwpLastUpdatedTime,
                     statusMessage = if (found) "قفل‌شده روی $nextLabel" else "اسکن عمیق کامل شد",
@@ -456,15 +470,32 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
             ) { out, txt, err ->
                 addTerminalLog(out, txt, err)
             }
-            _uiState.update {
-                it.copy(
+            val capturedBytes = if (raw2101.isNotBlank()) {
+                Elm327Parser.parseKwp2101PayloadBytes(raw2101)
+            } else emptyList()
+            if (capturedBytes.isNotEmpty()) {
+                activeKwpReadCommands = (listOf("2101") + activeKwpReadCommands).distinct()
+            }
+            _uiState.update { state ->
+                val pretty = if (capturedBytes.isNotEmpty()) {
+                    capturedBytes.joinToString(" ") { "%02X".format(it) }
+                } else state.lastKwpFrameHex
+                state.copy(
                     isSniffing = false,
-                    ecuIdText = parsedId.ifEmpty { it.ecuIdText },
-                    statusMessage = if (raw2101.isNotBlank()) "فریم خام 2101 با هدر در ترمینال ثبت شد" else "ثبت فریم خام کامل شد",
-                    snackbarMessage = "گزارش ATH1 ثبت شد؛ با دکمه کپی در ترمینال می‌توانید آن را ارسال کنید.",
+                    connectionStatus = if (capturedBytes.isNotEmpty()) ConnectionStatus.CONNECTED else state.connectionStatus,
+                    dataMode = if (capturedBytes.isNotEmpty()) EcuDataMode.KWP_SESSION else state.dataMode,
+                    lastKwpCommand = if (capturedBytes.isNotEmpty()) "2101" else state.lastKwpCommand,
+                    lastKwpFrameHex = pretty,
+                    kwpPrevBytes = if (capturedBytes.isNotEmpty()) state.kwpBytes else state.kwpPrevBytes,
+                    kwpBytes = if (capturedBytes.isNotEmpty()) capturedBytes else state.kwpBytes,
+                    kwpFrameCount = if (capturedBytes.isNotEmpty()) state.kwpFrameCount + 1 else state.kwpFrameCount,
+                    kwpLastUpdatedTime = if (capturedBytes.isNotEmpty()) nowTime() else state.kwpLastUpdatedTime,
+                    ecuIdText = parsedId.ifEmpty { state.ecuIdText },
+                    statusMessage = if (capturedBytes.isNotEmpty()) "فریم خام 2101 (${capturedBytes.size} بایت) دریافت شد و ATH1 فعال ماند" else "ثبت فریم خام کامل شد",
+                    snackbarMessage = "گزارش ATH1 ثبت شد و برای پایداری داده زنده فعال ماند.",
                 )
             }
-            if (wasPolling) startPolling()
+            if (wasPolling || capturedBytes.isNotEmpty()) startPolling()
         }
     }
 
@@ -640,8 +671,10 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                                             addTerminalLog(false, "[2102 #$nextCount] ${Elm327Parser.formatHexBytes(cleaned)}")
                                         }
                                     } else {
-                                        val pretty = Elm327Parser.formatHexBytes(cleaned)
-                                        val newBytes = Elm327Parser.parseHexBytes(cleaned)
+                                        val newBytes = Elm327Parser.parseKwp2101PayloadBytes(cleaned)
+                                        val pretty = if (newBytes.isNotEmpty()) {
+                                            newBytes.joinToString(" ") { "%02X".format(it) }
+                                        } else Elm327Parser.formatHexBytes(cleaned)
                                         _uiState.update { state ->
                                             val ref = state.kwpBaselineBytes.ifEmpty { state.kwpBytes }
                                             val changed = buildSet {
@@ -1004,10 +1037,9 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                 var ok = false
                 bluetoothManager.sendRawCommand("14FF00", timeoutMs = 2800L).onSuccess { kwpRaw ->
                     val kwpClean = Elm327Parser.cleanResponse(kwpRaw)
-                    val kwpHex = Elm327Parser.extractHexStream(kwpClean, echoedCommand = "14FF00")
                     val kwpNeg = Elm327Parser.parseNegativeResponse(kwpClean)
                     addTerminalLog(false, kwpNeg?.let { "$kwpClean (${it.messageFa})" } ?: kwpClean.ifEmpty { "NO DATA" }, kwpNeg != null)
-                    if (kwpHex.contains("54")) {
+                    if (Elm327Parser.isValidKwpClearResponse(kwpClean)) {
                         ok = true
                         feedback = "خطاها با دستور KWP2000 (14FF00) پاک شدند."
                     } else if (kwpNeg != null) {
