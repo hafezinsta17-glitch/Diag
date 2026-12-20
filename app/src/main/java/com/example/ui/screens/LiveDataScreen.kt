@@ -22,9 +22,12 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Troubleshoot
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -45,6 +48,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.ConnectionStatus
+import com.example.model.EcuDataMode
 import com.example.model.TelemetryParam
 import com.example.ui.DiagnosticUiState
 import com.example.ui.components.ConnectionStatusPill
@@ -72,6 +76,8 @@ fun LiveDataScreen(
     onTogglePolling: () -> Unit,
     onSaveSnapshot: () -> Unit,
     onOpenParamChart: (TelemetryParam) -> Unit,
+    onInspectKwpFrames: () -> Unit,
+    onOpenFaults: () -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -112,6 +118,96 @@ fun LiveDataScreen(
         if (uiState.connectionStatus == ConnectionStatus.DEMO) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 DemoModeBanner(onExitDemo = onDisconnect)
+            }
+        }
+
+        if (uiState.connectionStatus == ConnectionStatus.CONNECTED && uiState.dataMode == EcuDataMode.KWP_SESSION) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("kwp_live_frame_card"),
+                    shape = RoundedCornerShape(18.dp),
+                    color = ElevatedCard,
+                    border = BorderStroke(1.dp, DiagCyan.copy(alpha = 0.5f)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Rounded.Memory, contentDescription = null, tint = DiagCyan, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = "داده زنده KWP2000 (${uiState.lastKwpCommand.ifEmpty { "2101" }})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = DiagCyan,
+                                )
+                            }
+                            Text(
+                                text = "فریم #${uiState.kwpFrameCount}${uiState.kwpLastUpdatedTime?.let { " · $it" }.orEmpty()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = HealthyGreen,
+                            )
+                        }
+                        Text(
+                            text = "این ایسیو به جای Mode 01 از فریم اختصاصی KWP2000 استفاده می‌کند. با زدن دکمه «ثبت با هدر (ATH1)» و کپی از ترمینال می‌توانید ساختار کامل بایت‌ها را ارسال کنید.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = ObsidianBg,
+                            border = BorderStroke(1.dp, HairlineBorder),
+                        ) {
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text(
+                                    text = uiState.lastKwpFrameHex.ifEmpty { "در انتظار دریافت فریم 2101..." },
+                                    style = MonoSmall.copy(fontSize = 11.sp),
+                                    color = HealthyGreen,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = onInspectKwpFrames,
+                                enabled = !uiState.isSniffing,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = DiagCyan, contentColor = ObsidianBg),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("kwp_inspect_ath1_button"),
+                            ) {
+                                Icon(Icons.Rounded.Troubleshoot, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("ثبت با هدر (ATH1)", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenFaults,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MotoAmber.copy(alpha = 0.6f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MotoAmber),
+                                modifier = Modifier.testTag("kwp_open_faults_button"),
+                            ) {
+                                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("خطاها (18)", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
             }
         }
 

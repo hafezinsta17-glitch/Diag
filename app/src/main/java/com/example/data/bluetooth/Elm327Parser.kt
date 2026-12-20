@@ -133,9 +133,28 @@ object Elm327Parser {
     }
 
     fun isValidKwpDataResponse(raw: String): Boolean {
-        val hex = extractHexStream(raw, echoedCommand = null)
+        val cleaned = cleanResponse(raw)
+        if (cleaned.isEmpty() || isErrorResponse(cleaned) || isNegativeResponse(cleaned)) return false
+        val hex = extractHexStream(cleaned, echoedCommand = null)
+        if (hex.isEmpty()) return false
         val idx = findHeaderOnByteBoundary(hex, "61")
-        return idx >= 0 && hex.length >= idx + 6
+        if (idx >= 0 && hex.length >= idx + 6) return true
+        // Some ELM327 v2.1 clones return long KWP2000 2101 payloads (e.g. SSAT "5C BD 15 00 00...")
+        // without the leading 61 01 bytes. Accept non-error multi-byte hex frames >= 8 bytes (16 hex chars).
+        return hex.length >= 16 &&
+            !hex.startsWith("50") &&
+            !hex.startsWith("41") &&
+            !hex.startsWith("58") &&
+            !hex.startsWith("7F")
+    }
+
+    /**
+     * Formats raw KWP hex payload into space-separated 2-character bytes for clean inspection.
+     */
+    fun formatHexBytes(raw: String): String {
+        val hex = extractHexStream(raw, echoedCommand = null)
+        if (hex.isEmpty()) return cleanResponse(raw)
+        return hex.chunked(2).joinToString(" ")
     }
 
     /**

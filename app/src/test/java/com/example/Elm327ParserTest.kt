@@ -102,8 +102,14 @@ class Elm327ParserTest {
         assertFalse(Elm327Parser.isValidKwpSessionResponse("NO DATA"))
 
         assertTrue(Elm327Parser.isValidKwpDataResponse("61 01 0D 20"))
+        assertTrue(Elm327Parser.isValidKwpDataResponse("61021B09"))
+        // Real SSAT 2101 reply captured on ATSP5 / 8111F1 with ELM327 v2.1
+        assertTrue(Elm327Parser.isValidKwpDataResponse("5C BD 15000016474D01E70F841279007403 2D0000 A2D8"))
         assertFalse(Elm327Parser.isValidKwpDataResponse("61 01"))
         assertFalse(Elm327Parser.isValidKwpDataResponse("7F 21 12"))
+
+        // Real SSAT 1800FF00 reply captured on ATSP5 / 8111F1
+        assertEquals(listOf("P1661"), Elm327Parser.parseDtcCodes("58011661E1", "58"))
     }
 
     @Test
@@ -111,6 +117,8 @@ class Elm327ParserTest {
         val hexRegex = Regex("^[0-9A-F]{3}$|^[0-9A-F]{6}$")
         val ssat = IranianEcuCatalog.findById("ssat_ecu")
         assertEquals(EcuProtocol.KWP_FAST, ssat.protocol)
+        assertEquals("8111F1", ssat.customHeader)
+        assertEquals("8111F1", ssat.headerCandidates.first())
         assertTrue(ssat.fallbackProtocols.contains(EcuProtocol.CAN_11_500))
         assertTrue(ssat.useKwpDtcFallback)
         assertEquals(null, ssat.wakeupCommand)

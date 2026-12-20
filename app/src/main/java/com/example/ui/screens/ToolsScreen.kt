@@ -97,6 +97,7 @@ fun ToolsScreen(
     scanLogs: List<ScanLogEntity>,
     onSendCommand: (String) -> Unit,
     onRunDeepProbe: () -> Unit,
+    onInspectKwpFrames: () -> Unit,
     onClearTerminal: () -> Unit,
     onDeleteLog: (Long) -> Unit,
     onClearAllLogs: () -> Unit,
@@ -148,6 +149,7 @@ fun ToolsScreen(
                 uiState = uiState,
                 onSendCommand = onSendCommand,
                 onRunDeepProbe = onRunDeepProbe,
+                onInspectKwpFrames = onInspectKwpFrames,
                 onClearTerminal = onClearTerminal,
                 modifier = Modifier.weight(1f),
             )
@@ -169,6 +171,7 @@ private fun TerminalPane(
     uiState: DiagnosticUiState,
     onSendCommand: (String) -> Unit,
     onRunDeepProbe: () -> Unit,
+    onInspectKwpFrames: () -> Unit,
     onClearTerminal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -176,7 +179,7 @@ private fun TerminalPane(
     var copiedRecently by remember { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
     val listState = rememberLazyListState()
-    val quickCommands = listOf("ATZ", "ATI", "ATRV", "ATDP", "0100", "010C", "0105", "03", "07", "04", "1081", "10C0", "2101", "1800FF00", "14FF00")
+    val quickCommands = listOf("ATZ", "ATI", "ATRV", "ATDP", "2101", "2102", "1800FF00", "14FF00", "1081", "10C0", "0100", "010C", "0105", "03", "07", "04")
 
     LaunchedEffect(copiedRecently) {
         if (copiedRecently) {
@@ -195,13 +198,29 @@ private fun TerminalPane(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Quick AT / OBD command chips
+        // Quick AT / OBD command chips + ATH1 capture
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            AssistChip(
+                onClick = onInspectKwpFrames,
+                enabled = !uiState.isSniffing,
+                label = {
+                    Text(
+                        text = "تحلیل 2101 (ATH1)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = HealthyGreen,
+                        maxLines = 1,
+                    )
+                },
+                colors = AssistChipDefaults.assistChipColors(containerColor = HealthyGreen.copy(alpha = 0.12f)),
+                border = BorderStroke(1.dp, HealthyGreen.copy(alpha = 0.45f)),
+                modifier = Modifier.testTag("terminal_ath1_inspect_chip"),
+            )
             quickCommands.forEach { cmd ->
                 AssistChip(
                     onClick = { onSendCommand(cmd) },

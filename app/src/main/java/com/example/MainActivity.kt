@@ -274,6 +274,8 @@ fun IranianDiagApp(
                                 onTogglePolling = viewModel::togglePolling,
                                 onSaveSnapshot = { viewModel.saveScanSnapshot() },
                                 onOpenParamChart = viewModel::openParamInChart,
+                                onInspectKwpFrames = viewModel::runSsatFrameInspector,
+                                onOpenFaults = { viewModel.navigateTo(MainDestination.FAULTS) },
                                 onDisconnect = viewModel::disconnect,
                             )
 
@@ -300,6 +302,7 @@ fun IranianDiagApp(
                                 scanLogs = scanLogs,
                                 onSendCommand = viewModel::sendCustomTerminalCommand,
                                 onRunDeepProbe = viewModel::runDeepDiagnosticSniffer,
+                                onInspectKwpFrames = viewModel::runSsatFrameInspector,
                                 onClearTerminal = viewModel::clearTerminalLogs,
                                 onDeleteLog = viewModel::deleteScanLog,
                                 onClearAllLogs = viewModel::clearAllScanLogs,
